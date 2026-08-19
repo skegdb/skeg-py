@@ -13,6 +13,7 @@ in:
     SKEG_BIN=<skeg>/target/release/skeg \
     SKEG_RESP3_BIN=<skeg>/target/release/skeg-resp3 pytest
 """
+
 from __future__ import annotations
 
 import os
@@ -82,9 +83,9 @@ def binary_server(skeg_binary: Path) -> dict[str, object]:
     data_dir = Path(tempfile.mkdtemp(prefix="skeg-py-bin-"))
     port = _free_port()
     proc = subprocess.Popen(
-        [str(skeg_binary), "--data-dir", str(data_dir),
-         "--addr", f"127.0.0.1:{port}"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        [str(skeg_binary), "--data-dir", str(data_dir), "--addr", f"127.0.0.1:{port}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     if not _wait_tcp(port):
         proc.terminate()
@@ -96,6 +97,7 @@ def binary_server(skeg_binary: Path) -> dict[str, object]:
     except subprocess.TimeoutExpired:
         proc.kill()
     import shutil
+
     shutil.rmtree(data_dir, ignore_errors=True)
 
 
@@ -104,9 +106,15 @@ def resp_server(skeg_resp3_binary: Path) -> dict[str, object]:
     data_dir = Path(tempfile.mkdtemp(prefix="skeg-py-resp-"))
     port = _free_port()
     proc = subprocess.Popen(
-        [str(skeg_resp3_binary), "--data-dir", str(data_dir),
-         "--addr", f"127.0.0.1:{port}"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        [
+            str(skeg_resp3_binary),
+            "--data-dir",
+            str(data_dir),
+            "--addr",
+            f"127.0.0.1:{port}",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     if not _wait_tcp(port):
         proc.terminate()
@@ -118,4 +126,5 @@ def resp_server(skeg_resp3_binary: Path) -> dict[str, object]:
     except subprocess.TimeoutExpired:
         proc.kill()
     import shutil
+
     shutil.rmtree(data_dir, ignore_errors=True)

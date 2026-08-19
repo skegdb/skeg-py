@@ -27,6 +27,7 @@ Multi-tenant:
     c.hello(3, auth=("alice", "hunter2"))   # HELLO 3 AUTH ...
     c.skeg_whoami()                          # report bound tenant
 """
+
 from __future__ import annotations
 
 import socket
@@ -54,8 +55,9 @@ class RespClient:
         self.version = 2
 
     @classmethod
-    def connect(cls, host: str = "127.0.0.1", port: int = 6379,
-                *, timeout: float = 5.0) -> "RespClient":
+    def connect(
+        cls, host: str = "127.0.0.1", port: int = 6379, *, timeout: float = 5.0
+    ) -> "RespClient":
         sock = socket.create_connection((host, port), timeout=timeout)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         return cls(sock)
@@ -63,8 +65,12 @@ class RespClient:
     def __enter__(self) -> "RespClient":
         return self
 
-    def __exit__(self, exc_type: type[BaseException] | None,
-                 exc: BaseException | None, tb: TracebackType | None) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         self.close()
 
     def close(self) -> None:
@@ -78,10 +84,14 @@ class RespClient:
 
     # ── high-level commands ─────────────────────────────────────────
 
-    def hello(self, version: int = 3, *,
-              auth: tuple[str, str] | None = None,
-              client_name: str | None = None,
-              setname: str | None = None) -> object:
+    def hello(
+        self,
+        version: int = 3,
+        *,
+        auth: tuple[str, str] | None = None,
+        client_name: str | None = None,
+        setname: str | None = None,
+    ) -> object:
         """`HELLO [version [AUTH user pass] [SETNAME name]]`.
 
         Returns the server's map/array of fields as a raw object
@@ -198,12 +208,15 @@ class RespClient:
 
     def skeg_auth(self, user: str, password: str) -> str:
         """SKEG.AUTH. Reserved by the server; use `hello(3, auth=...)`."""
-        return _as_bytes(self._cmd([b"SKEG.AUTH", user.encode(), password.encode()])).decode("utf-8")
+        return _as_bytes(
+            self._cmd([b"SKEG.AUTH", user.encode(), password.encode()])
+        ).decode("utf-8")
 
     # ── vector ──────────────────────────────────────────────────────
 
-    def vindex_create(self, name: str, dim: int, *, backend: str = "flat",
-                      kind: str | None = None) -> None:
+    def vindex_create(
+        self, name: str, dim: int, *, backend: str = "flat", kind: str | None = None
+    ) -> None:
         """`SKEG.VINDEX.CREATE name dim [kind] backend`.
 
         `kind` is one of f32 | int8 | binary | tq1 | tq2 | tq4. Omit it to
@@ -235,21 +248,37 @@ class RespClient:
         for line in body.splitlines():
             if not line.strip():
                 continue
-            rows.append(dict(field.split("=", 1) for field in line.split(" ") if "=" in field))
+            rows.append(
+                dict(field.split("=", 1) for field in line.split(" ") if "=" in field)
+            )
         return rows
 
-    def vset(self, name: str, vec_id: int, vector: bytes | Iterable[float],
-             *, payload: bytes | None = None) -> None:
+    def vset(
+        self,
+        name: str,
+        vec_id: int,
+        vector: bytes | Iterable[float],
+        *,
+        payload: bytes | None = None,
+    ) -> None:
         """`SKEG.VSET name id vector [PAYLOAD blob]`."""
-        parts = [b"SKEG.VSET", name.encode(), str(vec_id).encode(), _pack_vector(vector)]
+        parts = [
+            b"SKEG.VSET",
+            name.encode(),
+            str(vec_id).encode(),
+            _pack_vector(vector),
+        ]
         if payload is not None:
             parts += [b"PAYLOAD", payload]
         reply = self._cmd(parts)
         if _as_bytes(reply) != b"OK":
             raise ProtocolError(f"unexpected VSET reply: {reply!r}")
 
-    def vmset(self, name: str,
-              items: Iterable[tuple[int, bytes | Iterable[float], bytes | None]]) -> int:
+    def vmset(
+        self,
+        name: str,
+        items: Iterable[tuple[int, bytes | Iterable[float], bytes | None]],
+    ) -> int:
         """Bulk insert. Each item is `(id, vector, payload)`; payload may be
         None or empty for "no payload". Returns the number inserted."""
         parts = [b"SKEG.VMSET", name.encode()]
@@ -261,16 +290,28 @@ class RespClient:
         """Returns 1 when the id was present, 0 otherwise."""
         return int(self._cmd([b"SKEG.VDEL", name.encode(), str(vec_id).encode()]))  # type: ignore[arg-type]
 
-    def vsearch(self, name: str, query: bytes | Iterable[float], *, k: int = 10,
-                l_search: int = 0, with_payload: bool = False,
-                filter: str | None = None) -> list[Hit]:
+    def vsearch(
+        self,
+        name: str,
+        query: bytes | Iterable[float],
+        *,
+        k: int = 10,
+        l_search: int = 0,
+        with_payload: bool = False,
+        filter: str | None = None,
+    ) -> list[Hit]:
         """`SKEG.VSEARCH name k l_search vector [WITHPAYLOAD] [FILTER expr]`.
 
         `l_search=0` means "use the index default". Returns hits ordered
         best-first; `hit.payload` is set only when `with_payload` is true.
         """
-        parts = [b"SKEG.VSEARCH", name.encode(), str(k).encode(),
-                 str(l_search).encode(), _pack_vector(query)]
+        parts = [
+            b"SKEG.VSEARCH",
+            name.encode(),
+            str(k).encode(),
+            str(l_search).encode(),
+            _pack_vector(query),
+        ]
         if with_payload:
             parts.append(b"WITHPAYLOAD")
         if filter is not None:
@@ -283,11 +324,15 @@ class RespClient:
         hits = []
         for i in range(0, len(reply), stride):
             payload = reply[i + 2] if with_payload else None
-            hits.append(Hit(
-                id=int(_as_bytes(reply[i])),
-                score=float(_as_bytes(reply[i + 1])),
-                payload=bytes(payload) if isinstance(payload, (bytes, bytearray)) else None,
-            ))
+            hits.append(
+                Hit(
+                    id=int(_as_bytes(reply[i])),
+                    score=float(_as_bytes(reply[i + 1])),
+                    payload=bytes(payload)
+                    if isinstance(payload, (bytes, bytearray))
+                    else None,
+                )
+            )
         return hits
 
     # ── erasure, quota, QoS (multi-tenant deployments) ──────────────
@@ -312,11 +357,18 @@ class RespClient:
         """Admin. Physically reclaim dead bytes. Returns bytes freed."""
         return int(self._cmd([b"SKEG.RECLAIM"]))  # type: ignore[arg-type]
 
-    def quota_set(self, tenant: str, max_vectors: int | None,
-                  max_disk_bytes: int | None) -> None:
+    def quota_set(
+        self, tenant: str, max_vectors: int | None, max_disk_bytes: int | None
+    ) -> None:
         """Admin. `None` means unlimited."""
-        reply = self._cmd([b"SKEG.QUOTA.SET", tenant.encode(),
-                           _limit(max_vectors), _limit(max_disk_bytes)])
+        reply = self._cmd(
+            [
+                b"SKEG.QUOTA.SET",
+                tenant.encode(),
+                _limit(max_vectors),
+                _limit(max_disk_bytes),
+            ]
+        )
         if _as_bytes(reply) != b"OK":
             raise ProtocolError(f"unexpected QUOTA.SET reply: {reply!r}")
 
@@ -325,11 +377,23 @@ class RespClient:
         reply = self._cmd([b"SKEG.QUOTA.GET", tenant.encode()])
         return _limit_tuple(reply, 2, "QUOTA.GET")  # type: ignore[return-value]
 
-    def qos_set(self, tenant: str, rate: int | None, burst: int | None,
-                max_concurrent: int | None) -> None:
+    def qos_set(
+        self,
+        tenant: str,
+        rate: int | None,
+        burst: int | None,
+        max_concurrent: int | None,
+    ) -> None:
         """Admin. `None` means unlimited."""
-        reply = self._cmd([b"SKEG.QOS.SET", tenant.encode(), _limit(rate),
-                           _limit(burst), _limit(max_concurrent)])
+        reply = self._cmd(
+            [
+                b"SKEG.QOS.SET",
+                tenant.encode(),
+                _limit(rate),
+                _limit(burst),
+                _limit(max_concurrent),
+            ]
+        )
         if _as_bytes(reply) != b"OK":
             raise ProtocolError(f"unexpected QOS.SET reply: {reply!r}")
 
@@ -367,31 +431,31 @@ class RespClient:
         if not line:
             raise ProtocolError("empty reply line")
         kind, body = line[:1], line[1:]
-        if kind == b"+":              # Simple string
+        if kind == b"+":  # Simple string
             return body
-        if kind == b":":              # Integer
+        if kind == b":":  # Integer
             return int(body)
-        if kind == b",":              # RESP3 Double
+        if kind == b",":  # RESP3 Double
             return float(body)
-        if kind == b"#":              # RESP3 Bool
+        if kind == b"#":  # RESP3 Bool
             return body == b"t"
-        if kind == b"-":              # Error
+        if kind == b"-":  # Error
             raise ServerError(body.decode("utf-8", errors="replace"))
-        if kind == b"$" or kind == b"=":   # Bulk / verbatim
+        if kind == b"$" or kind == b"=":  # Bulk / verbatim
             n = int(body)
             if n < 0:
                 return None
             data = self._readexact(n)
-            self._readexact(2)        # \r\n trailer
+            self._readexact(2)  # \r\n trailer
             return data
-        if kind == b"_":              # RESP3 Null
+        if kind == b"_":  # RESP3 Null
             return None
-        if kind == b"*":              # Array
+        if kind == b"*":  # Array
             n = int(body)
             if n < 0:
                 return None
             return [self._read_reply() for _ in range(n)]
-        if kind == b"%":              # RESP3 Map - flatten to dict
+        if kind == b"%":  # RESP3 Map - flatten to dict
             n = int(body)
             out: dict[bytes, object] = {}
             for _ in range(n):
@@ -402,10 +466,10 @@ class RespClient:
                 else:
                     out[str(k).encode()] = v  # type: ignore[arg-type]
             return out
-        if kind == b"~":              # RESP3 Set - return as list
+        if kind == b"~":  # RESP3 Set - return as list
             n = int(body)
             return [self._read_reply() for _ in range(n)]
-        if kind == b">":              # RESP3 Push - read + return as list
+        if kind == b">":  # RESP3 Push - read + return as list
             n = int(body)
             return [self._read_reply() for _ in range(n)]
         raise ProtocolError(f"unknown RESP prefix: {kind!r}")

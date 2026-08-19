@@ -3,6 +3,7 @@
 These commands ship with skeg ≥ v0.2 fase 1. They power skeg-top and
 any external dashboard tool.
 """
+
 from __future__ import annotations
 
 import random
@@ -33,14 +34,16 @@ def test_shards_returns_one_row_per_shard(binary_server: dict) -> None:
         assert len(rows) >= 1
         for r in rows:
             assert set(r.keys()) >= {
-                "shard_id", "cache_bytes", "cache_evictions",
-                "n_keys", "cache_budget",
+                "shard_id",
+                "cache_bytes",
+                "cache_evictions",
+                "n_keys",
+                "cache_budget",
             }
             assert r["cache_budget"] > 0
 
 
-def test_shards_sum_matches_total_keys_after_writes(binary_server: dict
-                                                     ) -> None:
+def test_shards_sum_matches_total_keys_after_writes(binary_server: dict) -> None:
     with _client(binary_server) as c:
         for i in range(50):
             c.set(f"sk-{i}".encode(), b"v")
@@ -80,7 +83,9 @@ def test_vindex_list_reports_flat_and_disk(binary_server: dict) -> None:
                 except Exception:
                     pass
         c.vindex_create(_TEST_PREFIX + "vl-flat", dim=4, kind="f32", backend="flat")
-        c.vindex_create(_TEST_PREFIX + "vl-disk", dim=8, kind="int8", backend="disk_vamana")
+        c.vindex_create(
+            _TEST_PREFIX + "vl-disk", dim=8, kind="int8", backend="disk_vamana"
+        )
         rows = c.vindex_list()
         # Filter to the entries this test owns; the rest of the list
         # might include unrelated VINDEX created outside the suite.

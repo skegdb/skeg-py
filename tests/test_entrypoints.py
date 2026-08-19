@@ -5,6 +5,7 @@ the full command surface. `skeg.client()` selects a *binary-protocol*
 backend and is the narrower door. Getting these mixed up silently sends a
 caller to the wrong port with 16 fewer methods, so both are pinned here.
 """
+
 from __future__ import annotations
 
 import skeg
@@ -42,8 +43,9 @@ def test_connect_defaults_to_the_resp3_port() -> None:
 
 
 def test_client_opens_the_binary_protocol(binary_server: dict) -> None:
-    c = skeg.client(str(binary_server["host"]), int(binary_server["port"]),
-                    prefer_native=False)
+    c = skeg.client(
+        str(binary_server["host"]), int(binary_server["port"]), prefer_native=False
+    )
     try:
         assert isinstance(c, BinaryClient)
         c.set(b"entrypoint", b"binary")

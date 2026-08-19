@@ -7,6 +7,7 @@ has and the native one lacks is a hole a caller falls into at runtime.
 This test names the known gap explicitly. When the native backend catches
 up, the assertion below starts failing and tells you to shrink the list.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -22,19 +23,20 @@ KNOWN_GAP: frozenset[str] = frozenset()
 
 def public_methods(obj: type) -> set[str]:
     return {
-        name for name in dir(obj)
+        name
+        for name in dir(obj)
         if not name.startswith("_") and callable(getattr(obj, name, None))
     }
 
 
-def undocumented_gap(pure: set[str], native: set[str],
-                     known: frozenset[str] = KNOWN_GAP) -> set[str]:
+def undocumented_gap(
+    pure: set[str], native: set[str], known: frozenset[str] = KNOWN_GAP
+) -> set[str]:
     """Methods the native backend lacks without a documented reason."""
     return pure - native - known
 
 
-def stale_gap_entries(native: set[str],
-                      known: frozenset[str] = KNOWN_GAP) -> set[str]:
+def stale_gap_entries(native: set[str], known: frozenset[str] = KNOWN_GAP) -> set[str]:
     """KNOWN_GAP entries the native backend has since implemented."""
     return known & native
 
@@ -46,11 +48,13 @@ class _Pure:
     def get(self): ...
     def stats(self): ...
     def _private(self): ...
+
     attribute = 3
 
 
 class _NativeMissingOne:
     def get(self): ...
+
     # no stats(): that is the documented gap
 
 
@@ -65,7 +69,8 @@ def test_public_methods_ignores_privates_and_attributes() -> None:
 
 def test_documented_gap_is_not_reported() -> None:
     gap = undocumented_gap(
-        public_methods(_Pure), public_methods(_NativeMissingOne),
+        public_methods(_Pure),
+        public_methods(_NativeMissingOne),
         known=frozenset({"stats"}),
     )
     assert gap == set()
@@ -73,7 +78,8 @@ def test_documented_gap_is_not_reported() -> None:
 
 def test_undocumented_gap_is_reported() -> None:
     gap = undocumented_gap(
-        public_methods(_Pure), public_methods(_NativeMissingOne),
+        public_methods(_Pure),
+        public_methods(_NativeMissingOne),
         known=frozenset(),
     )
     assert gap == {"stats"}
@@ -108,6 +114,5 @@ def test_known_gap_is_still_a_gap() -> None:
     """Stops KNOWN_GAP from outliving the gap it documents."""
     stale = stale_gap_entries(public_methods(_native_client()))
     assert not stale, (
-        f"{sorted(stale)} now exist in the PyO3 backend; remove them from "
-        f"KNOWN_GAP"
+        f"{sorted(stale)} now exist in the PyO3 backend; remove them from KNOWN_GAP"
     )

@@ -15,7 +15,8 @@ operations and is kept for existing callers.
 
 ```python
 import skeg
-with skeg.connect() as c:      # RESP3 on 6379, HELLO already negotiated
+
+with skeg.connect() as c:  # RESP3 on 6379, HELLO already negotiated
     c.set(b"hello", b"world")
 ```
 
@@ -50,7 +51,8 @@ no code changes:
 
 ```python
 import skeg
-c = skeg.client(prefer_native=True)   # uses PyO3 if available
+
+c = skeg.client(prefer_native=True)  # uses PyO3 if available
 c = skeg.client(prefer_native=False)  # forces pure-Python
 ```
 
@@ -89,10 +91,10 @@ import skeg
 
 with skeg.connect("127.0.0.1", 6379) as c:
     c.set(b"hello", b"world")
-    print(c.get(b"hello"))               # b"world"
-    print(c.mget([b"hello", b"nope"]))   # [b"world", None]
-    print(c.append(b"hello", b"!"))      # 6 - the new length
-    print(c.incr(b"counter"))            # 1
+    print(c.get(b"hello"))  # b"world"
+    print(c.mget([b"hello", b"nope"]))  # [b"world", None]
+    print(c.append(b"hello", b"!"))  # 6 - the new length
+    print(c.incr(b"counter"))  # 1
     c.delete(b"hello")
 ```
 
@@ -112,8 +114,9 @@ with skeg.connect() as c:
         print(hit.id, hit.score)
 
     # Payloads come back only when asked for, and can be filtered on.
-    for hit in c.vsearch("notes", query_embedding, k=10,
-                         with_payload=True, filter="tenant=alice"):
+    for hit in c.vsearch(
+        "notes", query_embedding, k=10, with_payload=True, filter="tenant=alice"
+    ):
         print(hit.id, hit.score, hit.payload)
 ```
 
@@ -121,7 +124,7 @@ Bulk insert in one round trip:
 
 ```python
 c.vmset("notes", [(1, vec_a, b"payload-a"), (2, vec_b, None)])
-c.vindex_consolidate("notes")   # fold the disk delta into the graph
+c.vindex_consolidate("notes")  # fold the disk delta into the graph
 ```
 
 ### Vectors (on-disk Vamana)
@@ -143,13 +146,13 @@ hits = c.vsearch("notes", query, k=10)
 
 ```python
 c.hello(3, auth=("alice", "hunter2"))
-print(c.skeg_whoami())     # "tenant=<hex> mode=tenant-aware"
+print(c.skeg_whoami())  # "tenant=<hex> mode=tenant-aware"
 # All subsequent GET/SET are auto-scoped to alice's namespace.
 
-c.subject_erase(b"user:42:")       # erase one data subject, returns a count
+c.subject_erase(b"user:42:")  # erase one data subject, returns a count
 c.quota_set("alice", max_vectors=1_000_000, max_disk_bytes=None)  # None = unlimited
 c.qos_set("alice", rate=500, burst=1000, max_concurrent=8)
-c.reclaim()                        # admin: physically free erased bytes
+c.reclaim()  # admin: physically free erased bytes
 ```
 
 Erasure is logical: the bytes leave the disk on a later `reclaim()`.

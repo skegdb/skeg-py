@@ -1,4 +1,5 @@
 """Error hierarchy shared across binary + RESP backends."""
+
 from __future__ import annotations
 
 

@@ -23,6 +23,7 @@ on the server side. See README.md for the install paths (pure-Python
 default, or `pip install 'skeg[fast]'` for the PyO3-backed binary
 wheels).
 """
+
 from __future__ import annotations
 
 from . import _wire
@@ -35,13 +36,19 @@ from .errors import SkegError, ProtocolError, NotConnected, ServerError
 # importing skeg.pure forces the pure-Python backend.
 try:
     from ._native import BinaryClient as _NativeBinary  # type: ignore
+
     _HAS_NATIVE = True
 except ImportError:
     _HAS_NATIVE = False
 
 
-def connect(host: str = "127.0.0.1", port: int = 6379, *,
-            timeout: float = 5.0, protocol: int = 3) -> RespClient:
+def connect(
+    host: str = "127.0.0.1",
+    port: int = 6379,
+    *,
+    timeout: float = 5.0,
+    protocol: int = 3,
+) -> RespClient:
     """Open a RESP3 connection. **The recommended way into skeg.**
 
     RESP3 carries the whole command surface - KV, vectors with payloads
@@ -60,9 +67,13 @@ def connect(host: str = "127.0.0.1", port: int = 6379, *,
     return c
 
 
-def client(addr: str = "127.0.0.1", port: int = 7379, *,
-           prefer_native: bool = True,
-           version: int = _wire.VERSION_V1) -> "BinaryClient":
+def client(
+    addr: str = "127.0.0.1",
+    port: int = 7379,
+    *,
+    prefer_native: bool = True,
+    version: int = _wire.VERSION_V1,
+) -> "BinaryClient":
     """Open a **binary-protocol** connection with the best available backend.
 
     This is the narrower door: the native wire has no payloads, no search

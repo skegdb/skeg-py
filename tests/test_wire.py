@@ -4,6 +4,7 @@ These run without a server: they pin the bytes-on-the-wire so a
 serialiser change can't slip through silently. Every byte here is
 load-bearing and matches the format spec in `_wire.py`.
 """
+
 from __future__ import annotations
 
 import struct
@@ -35,7 +36,9 @@ def test_encode_header_layout() -> None:
 
 
 def test_decode_header_roundtrip() -> None:
-    raw = wire.encode_header(op=wire.OP_GET, req_id=1234, payload_len=99, flags=wire.FLAG_NO_REPLY)
+    raw = wire.encode_header(
+        op=wire.OP_GET, req_id=1234, payload_len=99, flags=wire.FLAG_NO_REPLY
+    )
     op, flags, req_id, plen, version = wire.decode_header(raw)
     assert op == wire.OP_GET
     assert flags == wire.FLAG_NO_REPLY
@@ -87,9 +90,12 @@ def test_encode_mget_payload_layout() -> None:
     # Expected: n=3, then per-key: u16 len + bytes.
     expected = (
         struct.pack("<I", 3)
-        + struct.pack("<H", 1) + b"a"
-        + struct.pack("<H", 2) + b"bb"
-        + struct.pack("<H", 3) + b"ccc"
+        + struct.pack("<H", 1)
+        + b"a"
+        + struct.pack("<H", 2)
+        + b"bb"
+        + struct.pack("<H", 3)
+        + b"ccc"
     )
     assert p == expected
 
@@ -127,9 +133,13 @@ def test_decode_bool_response_true_and_false() -> None:
 def test_decode_mget_response_mixed() -> None:
     body = (
         struct.pack("<I", 3)
-        + b"\x00" + struct.pack("<I", 1) + b"a"
+        + b"\x00"
+        + struct.pack("<I", 1)
+        + b"a"
         + b"\x01"
-        + b"\x00" + struct.pack("<I", 2) + b"bc"
+        + b"\x00"
+        + struct.pack("<I", 2)
+        + b"bc"
     )
     out = wire.decode_mget_response(body)
     assert out == [b"a", None, b"bc"]
@@ -154,7 +164,8 @@ def test_decode_err_response_empty_body() -> None:
 def test_encode_vindex_create_payload_layout() -> None:
     p = wire.encode_vindex_create_payload("notes", 4, wire.KIND_INT8, wire.BACKEND_FLAT)
     expected = (
-        struct.pack("<H", 5) + b"notes"
+        struct.pack("<H", 5)
+        + b"notes"
         + struct.pack("<I", 4)
         + bytes([wire.KIND_INT8, wire.BACKEND_FLAT])
     )
@@ -164,7 +175,8 @@ def test_encode_vindex_create_payload_layout() -> None:
 def test_encode_vset_payload_layout() -> None:
     p = wire.encode_vset_payload("x", 7, [0.5, -0.25])
     expected = (
-        struct.pack("<H", 1) + b"x"
+        struct.pack("<H", 1)
+        + b"x"
         + struct.pack("<Q", 7)
         + struct.pack("<I", 2)
         + struct.pack("<2f", 0.5, -0.25)
@@ -182,9 +194,7 @@ def test_encode_vsearch_payload_includes_l_search_trailing() -> None:
 
 def test_decode_vsearch_response_layout() -> None:
     body = (
-        struct.pack("<I", 2)
-        + struct.pack("<Qf", 42, 0.9)
-        + struct.pack("<Qf", 7, 0.5)
+        struct.pack("<I", 2) + struct.pack("<Qf", 42, 0.9) + struct.pack("<Qf", 7, 0.5)
     )
     out = wire.decode_vsearch_response(body)
     # f32 round-trip loses a few ulps; compare with tolerance.
@@ -220,8 +230,9 @@ def test_header_defaults_to_v1():
 
 
 def test_header_can_carry_v2():
-    h = wire.encode_header(wire.OP_PING, req_id=7, payload_len=0,
-                           version=wire.VERSION_V2)
+    h = wire.encode_header(
+        wire.OP_PING, req_id=7, payload_len=0, version=wire.VERSION_V2
+    )
     assert h[2] == 2
     # Nothing else moves: same magic, op, req_id, length.
     assert h[:2] == struct.pack("<H", wire.MAGIC)
@@ -230,8 +241,9 @@ def test_header_can_carry_v2():
 
 
 def test_decode_header_returns_the_version():
-    h = wire.encode_header(wire.OP_PING, req_id=9, payload_len=0,
-                           version=wire.VERSION_V2)
+    h = wire.encode_header(
+        wire.OP_PING, req_id=9, payload_len=0, version=wire.VERSION_V2
+    )
     op, _flags, req_id, payload_len, version = wire.decode_header(h)
     assert (op, req_id, payload_len, version) == (wire.OP_PING, 9, 0, 2)
 

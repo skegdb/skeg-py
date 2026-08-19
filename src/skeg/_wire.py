@@ -43,6 +43,7 @@ Vector responses (Ok shape):
 
 Err shape (any op): `[code u8][msg_len u8][msg UTF-8]`. NotFound = 0x01.
 """
+
 from __future__ import annotations
 
 import struct
@@ -120,12 +121,19 @@ BACKEND_FLAT = 0
 BACKEND_DISK_VAMANA = 1
 
 
-def encode_header(op: int, req_id: int, payload_len: int, flags: int = 0,
-                  version: int = VERSION) -> bytes:
+def encode_header(
+    op: int, req_id: int, payload_len: int, flags: int = 0, version: int = VERSION
+) -> bytes:
     """Pack the 24-byte frame header. Defaults to v1."""
     return struct.pack(
         "<HBBIQII",
-        MAGIC, version, op, flags, req_id, payload_len, 0,
+        MAGIC,
+        version,
+        op,
+        flags,
+        req_id,
+        payload_len,
+        0,
     )
 
 
@@ -138,7 +146,8 @@ def decode_header(buf: bytes) -> Tuple[int, int, int, int, int]:
     if len(buf) != HEADER_LEN:
         raise ValueError(f"header is {len(buf)} bytes, want {HEADER_LEN}")
     magic, version, op, flags, req_id, payload_len, _ = struct.unpack(
-        "<HBBIQII", buf,
+        "<HBBIQII",
+        buf,
     )
     if magic != MAGIC:
         raise ValueError(f"bad magic: 0x{magic:04X} != 0x{MAGIC:04X}")
@@ -154,9 +163,7 @@ def decode_native_capabilities(payload: bytes) -> tuple[int, int]:
     build, so `mask & (1 << KIND_V2_TQ2)` answers "is tq2 available".
     """
     if len(payload) != 2:
-        raise ValueError(
-            f"native hello body is {len(payload)} bytes, want 2"
-        )
+        raise ValueError(f"native hello body is {len(payload)} bytes, want 2")
     return payload[0], payload[1]
 
 
@@ -176,7 +183,8 @@ def _put_f32_vec(vector: list[float]) -> bytes:
     if len(vector) > 0xFFFF_FFFF:
         raise ValueError("vector too large")
     return struct.pack("<I", len(vector)) + struct.pack(
-        f"<{len(vector)}f", *vector,
+        f"<{len(vector)}f",
+        *vector,
     )
 
 
@@ -220,7 +228,7 @@ def decode_value_response(payload: bytes) -> bytes:
     (vlen,) = struct.unpack_from("<I", payload, 0)
     if len(payload) < 4 + vlen:
         raise ValueError("value response truncated")
-    return payload[4:4 + vlen]
+    return payload[4 : 4 + vlen]
 
 
 def decode_bool_response(payload: bytes) -> bool:
@@ -253,7 +261,7 @@ def decode_mget_response(payload: bytes) -> list[bytes | None]:
             off += 4
             if off + vlen > len(payload):
                 raise ValueError("MGET response truncated mid-value")
-            out.append(payload[off:off + vlen])
+            out.append(payload[off : off + vlen])
             off += vlen
         else:
             out.append(None)
@@ -263,8 +271,7 @@ def decode_mget_response(payload: bytes) -> list[bytes | None]:
 # ── Vector encoders ──────────────────────────────────────────────────────────
 
 
-def encode_vindex_create_payload(name: str, dim: int, kind: int, backend: int
-                                  ) -> bytes:
+def encode_vindex_create_payload(name: str, dim: int, kind: int, backend: int) -> bytes:
     """`[nlen u16][name][dim u32][kind u8][backend u8]`."""
     return (
         _put_name(name)
@@ -292,8 +299,9 @@ def encode_vdel_payload(name: str, vec_id: int) -> bytes:
     return encode_vget_payload(name, vec_id)
 
 
-def encode_vsearch_payload(name: str, query: list[float], k: int,
-                            l_search: int = 0) -> bytes:
+def encode_vsearch_payload(
+    name: str, query: list[float], k: int, l_search: int = 0
+) -> bytes:
     """`[nlen u16][name][k u32][dim u32][f32 LE * dim][optional u32 l_search]`.
 
     `l_search = 0` is "use the index default". The trailing field is
@@ -338,7 +346,7 @@ def decode_vindex_list_response(payload: bytes) -> list[dict]:
         off += 2
         if off + nlen + 4 + 1 + 1 + 8 > len(payload):
             raise ValueError("vindex_list truncated mid-row")
-        name = payload[off:off + nlen].decode("utf-8")
+        name = payload[off : off + nlen].decode("utf-8")
         off += nlen
         (dim,) = struct.unpack_from("<I", payload, off)
         off += 4
@@ -348,13 +356,15 @@ def decode_vindex_list_response(payload: bytes) -> list[dict]:
         off += 1
         (n_vectors,) = struct.unpack_from("<Q", payload, off)
         off += 8
-        out.append({
-            "name": name,
-            "dim": dim,
-            "kind": kind,
-            "backend": backend,
-            "n_vectors": n_vectors,
-        })
+        out.append(
+            {
+                "name": name,
+                "dim": dim,
+                "kind": kind,
+                "backend": backend,
+                "n_vectors": n_vectors,
+            }
+        )
     return out
 
 
@@ -385,13 +395,15 @@ def decode_shards_response(payload: bytes) -> list[dict]:
         if pos + row.size > len(payload):
             raise ValueError("shards response truncated")
         sid, cb, evict, nk, bud = row.unpack_from(payload, pos)
-        out.append({
-            "shard_id": sid,
-            "cache_bytes": cb,
-            "cache_evictions": evict,
-            "n_keys": nk,
-            "cache_budget": bud,
-        })
+        out.append(
+            {
+                "shard_id": sid,
+                "cache_bytes": cb,
+                "cache_evictions": evict,
+                "n_keys": nk,
+                "cache_budget": bud,
+            }
+        )
         pos += row.size
     return out
 

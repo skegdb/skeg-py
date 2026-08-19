@@ -5,6 +5,7 @@ inputs, unicode keys, repeated pings, error-class propagation, and
 no_reply pipelining behaviour. None of these should regress between
 releases without a deliberate decision.
 """
+
 from __future__ import annotations
 
 import threading
@@ -170,15 +171,13 @@ def test_unknown_kind_string_raises_clientside(binary_server: dict) -> None:
     # The Python wrapper validates kind/backend strings before sending.
     with _client(binary_server) as c:
         with pytest.raises(ValueError, match="unknown vector kind"):
-            c.vindex_create("never-created", dim=4, kind="nonsense",
-                             backend="flat")
+            c.vindex_create("never-created", dim=4, kind="nonsense", backend="flat")
 
 
 def test_unknown_backend_string_raises_clientside(binary_server: dict) -> None:
     with _client(binary_server) as c:
         with pytest.raises(ValueError, match="unknown backend"):
-            c.vindex_create("never-created", dim=4, kind="f32",
-                             backend="bogus")
+            c.vindex_create("never-created", dim=4, kind="f32", backend="bogus")
 
 
 # ── connection lifecycle ────────────────────────────────────────────

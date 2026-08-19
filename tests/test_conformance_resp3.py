@@ -9,6 +9,7 @@ Each case is driven through a *public SDK method*, never through the raw
 server's language. A case whose command has no SDK method fails loudly —
 that is the gap the case exists to close.
 """
+
 from __future__ import annotations
 
 import base64
@@ -131,8 +132,14 @@ def drive(c: RespClient, cmd: list[str]) -> object:
         tail = [x.upper() for x in text[4:]]
         with_payload = "WITHPAYLOAD" in tail
         flt = text[text.index("FILTER") + 1] if "FILTER" in tail else None
-        hits = c.vsearch(text[0], a[3], k=int(text[1]), l_search=int(text[2]),
-                         with_payload=with_payload, filter=flt)
+        hits = c.vsearch(
+            text[0],
+            a[3],
+            k=int(text[1]),
+            l_search=int(text[2]),
+            with_payload=with_payload,
+            filter=flt,
+        )
         # Cases describe the wire array; the SDK returns Hit objects. Flatten
         # back so both describe the same thing, fields included.
         flat: list[object] = []
@@ -154,7 +161,9 @@ def drive(c: RespClient, cmd: list[str]) -> object:
     if verb == "SKEG.QUOTA.GET":
         return c.quota_get(*text)
     if verb == "SKEG.QOS.SET":
-        return c.qos_set(text[0], _limit_arg(text[1]), _limit_arg(text[2]), _limit_arg(text[3]))
+        return c.qos_set(
+            text[0], _limit_arg(text[1]), _limit_arg(text[2]), _limit_arg(text[3])
+        )
     if verb == "SKEG.QOS.GET":
         return c.qos_get(*text)
     raise KeyError(f"no SDK method drives {verb!r}")
@@ -180,7 +189,9 @@ def check(got: object, want: dict) -> None:
     value is what matters, because the value is what an SDK caller sees.
     """
     if "error_contains" in want:
-        pytest.fail(f"expected ServerError containing {want['error_contains']!r}, got {got!r}")
+        pytest.fail(
+            f"expected ServerError containing {want['error_contains']!r}, got {got!r}"
+        )
     if "simple" in want:
         # Mutating SDK methods signal success by returning None and raising
         # ServerError otherwise; reaching here already proves the +OK.
@@ -214,7 +225,11 @@ def check(got: object, want: dict) -> None:
             assert k in keys, f"{k!r} missing from {sorted(keys)}"
         for k, v in want.get("map_field", {}).items():
             actual = got.get(k.encode(), got.get(k))  # type: ignore[union-attr]
-            assert int(as_bytes(actual)) == v if isinstance(v, int) else as_bytes(actual) == as_bytes(v)
+            assert (
+                int(as_bytes(actual)) == v
+                if isinstance(v, int)
+                else as_bytes(actual) == as_bytes(v)
+            )
     elif "any" in want:
         pass
 
@@ -230,8 +245,9 @@ def conformance_client(resp_server: dict) -> RespClient:
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
-def test_conformance_case(case: dict, conformance_client: RespClient,
-                          resp_server: dict) -> None:
+def test_conformance_case(
+    case: dict, conformance_client: RespClient, resp_server: dict
+) -> None:
     if "unvalidated" in case:
         pytest.skip(case["unvalidated"])
     if "wire_only" in case:
@@ -240,13 +256,19 @@ def test_conformance_case(case: dict, conformance_client: RespClient,
     # HELLO renegotiates the protocol version, so it gets its own connection
     # rather than stranding the shared one.
     fresh = case["cmd"][0].upper() == "HELLO"
-    c = RespClient.connect(str(resp_server["host"]), int(resp_server["port"])) if fresh else conformance_client
+    c = (
+        RespClient.connect(str(resp_server["host"]), int(resp_server["port"]))
+        if fresh
+        else conformance_client
+    )
     try:
         try:
             got = drive(c, case["cmd"])
         except ServerError as e:
             assert "error_contains" in want, f"unexpected server error: {e}"
-            assert want["error_contains"] in str(e), f"{e!r} lacks {want['error_contains']!r}"
+            assert want["error_contains"] in str(e), (
+                f"{e!r} lacks {want['error_contains']!r}"
+            )
             return
         check(got, want)
     finally:

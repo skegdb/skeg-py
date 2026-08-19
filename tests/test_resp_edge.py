@@ -4,6 +4,7 @@ Covers protocol negotiation, large values, unicode, error frames,
 multi-key MGET sizing, integer overflow on INCR, and SKEG.* namespace
 behaviour for unknown verbs.
 """
+
 from __future__ import annotations
 
 import pytest

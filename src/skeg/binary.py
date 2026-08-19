@@ -9,6 +9,7 @@ Designed for compatibility with the PyO3-backed `_native.BinaryClient`:
 both expose the same public methods so callers can swap backends
 transparently via `skeg.client(prefer_native=...)`.
 """
+
 from __future__ import annotations
 
 import enum
@@ -31,9 +32,11 @@ class VectorKind(enum.IntEnum):
     @classmethod
     def from_string(cls, s: str) -> "VectorKind":
         m = {
-            "f32": cls.F32, "float32": cls.F32,
+            "f32": cls.F32,
+            "float32": cls.F32,
             "int8": cls.INT8,
-            "binary": cls.BINARY, "bin": cls.BINARY,
+            "binary": cls.BINARY,
+            "bin": cls.BINARY,
             "pq": cls.PQ,
         }
         try:
@@ -49,6 +52,7 @@ class VectorKindV2(enum.IntEnum):
     exactly where v1 and v2 disagree: PQ there, TQ1 here. A v2 frame is the
     only way to ask for a TurboQuant index over the native protocol.
     """
+
     F32 = wire.KIND_V2_F32
     INT8 = wire.KIND_V2_INT8
     BINARY = wire.KIND_V2_BINARY
@@ -59,12 +63,17 @@ class VectorKindV2(enum.IntEnum):
     @classmethod
     def from_string(cls, s: str) -> VectorKindV2:
         m = {
-            "f32": cls.F32, "float32": cls.F32,
+            "f32": cls.F32,
+            "float32": cls.F32,
             "int8": cls.INT8,
-            "binary": cls.BINARY, "bin": cls.BINARY,
-            "tq1": cls.TQ1, "turboquant-1": cls.TQ1,
-            "tq2": cls.TQ2, "turboquant-2": cls.TQ2,
-            "tq4": cls.TQ4, "turboquant-4": cls.TQ4,
+            "binary": cls.BINARY,
+            "bin": cls.BINARY,
+            "tq1": cls.TQ1,
+            "turboquant-1": cls.TQ1,
+            "tq2": cls.TQ2,
+            "turboquant-2": cls.TQ2,
+            "tq4": cls.TQ4,
+            "turboquant-4": cls.TQ4,
         }
         try:
             return m[s.lower()]
@@ -80,7 +89,8 @@ class VectorBackend(enum.IntEnum):
     def from_string(cls, s: str) -> "VectorBackend":
         m = {
             "flat": cls.FLAT,
-            "disk": cls.DISK_VAMANA, "disk_vamana": cls.DISK_VAMANA,
+            "disk": cls.DISK_VAMANA,
+            "disk_vamana": cls.DISK_VAMANA,
             "vamana": cls.DISK_VAMANA,
         }
         try:
@@ -98,6 +108,7 @@ class Hit:
     -1.0 = anti-parallel). For hamming/binary tiers, score is the
     integer hamming distance cast to float (lower = closer).
     """
+
     id: int
     score: float
     #: Opaque blob stored with the vector, when the search asked for it
@@ -127,9 +138,14 @@ class BinaryClient:
     # ── construction ─────────────────────────────────────────────────
 
     @classmethod
-    def connect(cls, host: str = "127.0.0.1", port: int = 7379,
-                *, timeout: float = 5.0,
-                version: int = wire.VERSION_V1) -> "BinaryClient":
+    def connect(
+        cls,
+        host: str = "127.0.0.1",
+        port: int = 7379,
+        *,
+        timeout: float = 5.0,
+        version: int = wire.VERSION_V1,
+    ) -> "BinaryClient":
         """Open a TCP connection to a skeg-server (binary protocol).
 
         `timeout` applies to the connect call and to every request
@@ -146,8 +162,12 @@ class BinaryClient:
     def __enter__(self) -> "BinaryClient":
         return self
 
-    def __exit__(self, exc_type: type[BaseException] | None,
-                 exc: BaseException | None, tb: TracebackType | None) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         self.close()
 
     def close(self) -> None:
@@ -209,8 +229,9 @@ class BinaryClient:
         if no_reply:
             # Fire-and-forget: no response read, no lock contention with
             # other in-flight reads.
-            self._send_only(wire.OP_SET, wire.encode_set_payload(key, value),
-                            flags=flags)
+            self._send_only(
+                wire.OP_SET, wire.encode_set_payload(key, value), flags=flags
+            )
             return
         self._call(wire.OP_SET, wire.encode_set_payload(key, value))
 
@@ -239,10 +260,13 @@ class BinaryClient:
 
     # ── Vector ───────────────────────────────────────────────────────
 
-    def vindex_create(self, name: str, dim: int,
-                       kind: VectorKind | str = VectorKind.INT8,
-                       backend: VectorBackend | str = VectorBackend.FLAT,
-                       ) -> None:
+    def vindex_create(
+        self,
+        name: str,
+        dim: int,
+        kind: VectorKind | str = VectorKind.INT8,
+        backend: VectorBackend | str = VectorBackend.FLAT,
+    ) -> None:
         """Create a vector index named `name` with `dim` dimensions.
 
         `kind` chooses the tier-1 quantisation; `backend` picks between
@@ -251,13 +275,14 @@ class BinaryClient:
         if isinstance(kind, str):
             # v2 knows the TurboQuant names; v1 would silently map "tq1" to
             # nothing, so resolve against the version actually being spoken.
-            kind = (VectorKindV2.from_string(kind) if self.version == wire.VERSION_V2
-                    else VectorKind.from_string(kind))
+            kind = (
+                VectorKindV2.from_string(kind)
+                if self.version == wire.VERSION_V2
+                else VectorKind.from_string(kind)
+            )
         if isinstance(backend, str):
             backend = VectorBackend.from_string(backend)
-        payload = wire.encode_vindex_create_payload(
-            name, dim, int(kind), int(backend)
-        )
+        payload = wire.encode_vindex_create_payload(name, dim, int(kind), int(backend))
         self._call(wire.OP_VINDEX_CREATE, payload)
 
     def vindex_drop(self, name: str) -> None:
@@ -292,8 +317,7 @@ class BinaryClient:
         body = self._call(wire.OP_SHARDS, b"")
         return wire.decode_shards_response(body)
 
-    def vset(self, name: str, vec_id: int,
-              vector: Iterable[float]) -> None:
+    def vset(self, name: str, vec_id: int, vector: Iterable[float]) -> None:
         """Insert or replace a vector by integer id.
 
         `vector` accepts any iterable of floats: `list`, `tuple`,
@@ -307,8 +331,7 @@ class BinaryClient:
     def vget(self, name: str, vec_id: int) -> list[float] | None:
         """Return the vector for `vec_id`, or None if it does not exist."""
         try:
-            body = self._call(wire.OP_VGET,
-                              wire.encode_vget_payload(name, vec_id))
+            body = self._call(wire.OP_VGET, wire.encode_vget_payload(name, vec_id))
         except ServerError as e:
             if e.code == wire.ERR_NOT_FOUND:
                 return None
@@ -317,16 +340,16 @@ class BinaryClient:
 
     def vdel(self, name: str, vec_id: int) -> bool:
         try:
-            body = self._call(wire.OP_VDEL,
-                              wire.encode_vdel_payload(name, vec_id))
+            body = self._call(wire.OP_VDEL, wire.encode_vdel_payload(name, vec_id))
         except ServerError as e:
             if e.code == wire.ERR_NOT_FOUND:
                 return False
             raise
         return wire.decode_bool_response(body)
 
-    def vsearch(self, name: str, query: Iterable[float],
-                 k: int = 10, l_search: int = 0) -> list[Hit]:
+    def vsearch(
+        self, name: str, query: Iterable[float], k: int = 10, l_search: int = 0
+    ) -> list[Hit]:
         """Approximate top-k nearest-neighbour search.
 
         `query` accepts any iterable of floats (list, tuple, numpy
@@ -351,8 +374,9 @@ class BinaryClient:
             raise NotConnected("client is closed")
         with self._lock:
             req_id = self._next_req_id()
-            header = wire.encode_header(op, req_id, len(payload), flags=flags,
-                                        version=self.version)
+            header = wire.encode_header(
+                op, req_id, len(payload), flags=flags, version=self.version
+            )
             self._sock.sendall(header + payload)
 
     def _call(self, op: int, payload: bytes, flags: int = 0) -> bytes:
@@ -360,24 +384,24 @@ class BinaryClient:
             raise NotConnected("client is closed")
         with self._lock:
             req_id = self._next_req_id()
-            header = wire.encode_header(op, req_id, len(payload), flags=flags,
-                                        version=self.version)
+            header = wire.encode_header(
+                op, req_id, len(payload), flags=flags, version=self.version
+            )
             self._sock.sendall(header + payload)
 
             resp_head = self._recv_exact(wire.HEADER_LEN)
             try:
-                resp_op, _flags, resp_req, resp_len, resp_version = wire.decode_header(resp_head)
+                resp_op, _flags, resp_req, resp_len, resp_version = wire.decode_header(
+                    resp_head
+                )
             except ValueError as e:
                 raise ProtocolError(str(e)) from e
             if resp_version != self.version:
                 raise ProtocolError(
-                    f"reply came back in native v{resp_version}, "
-                    f"sent v{self.version}"
+                    f"reply came back in native v{resp_version}, sent v{self.version}"
                 )
             if resp_req != req_id:
-                raise ProtocolError(
-                    f"req_id mismatch: sent {req_id}, got {resp_req}"
-                )
+                raise ProtocolError(f"req_id mismatch: sent {req_id}, got {resp_req}")
             body = self._recv_exact(resp_len) if resp_len else b""
             if resp_op == wire.OP_OK:
                 return body

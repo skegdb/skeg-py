@@ -4,6 +4,7 @@ We only mark these collectable when the native module imports cleanly;
 otherwise pytest skips the whole file. This way pure-Python installs
 continue to pass without a Rust toolchain.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -11,8 +12,10 @@ import pytest
 skeg = pytest.importorskip("skeg")
 
 if not getattr(skeg, "_HAS_NATIVE", False):
-    pytest.skip("PyO3 backend not built; pip install -e . or maturin develop",
-                allow_module_level=True)
+    pytest.skip(
+        "PyO3 backend not built; pip install -e . or maturin develop",
+        allow_module_level=True,
+    )
 
 from skeg._native import BinaryClient as NativeClient  # noqa: E402
 

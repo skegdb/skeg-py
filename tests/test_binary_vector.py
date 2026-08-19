@@ -1,6 +1,7 @@
 """Binary-protocol vector tests. Exercises VINDEX/VSET/VGET/VDEL/VSEARCH
 against an in-RAM flat index (the disk-backed Vamana path requires an
 offline build, so the unit tests go through `BACKEND_FLAT`)."""
+
 from __future__ import annotations
 
 import random
@@ -96,7 +97,9 @@ def test_vector_enums_accept_strings(binary_server: dict) -> None:
 def test_vector_enums_accept_enum_values(binary_server: dict) -> None:
     with _client(binary_server) as c:
         c.vindex_create(
-            "enums2", dim=4,
-            kind=VectorKind.BINARY, backend=VectorBackend.FLAT,
+            "enums2",
+            dim=4,
+            kind=VectorKind.BINARY,
+            backend=VectorBackend.FLAT,
         )
         c.vindex_drop("enums2")

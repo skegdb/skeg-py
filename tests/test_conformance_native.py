@@ -8,6 +8,7 @@ failure, not a skip.
 Each case names the frame version it needs, and a client speaks exactly one
 version, so cases are grouped by version onto their own connection.
 """
+
 from __future__ import annotations
 
 import base64
@@ -61,7 +62,9 @@ def drive(c: BinaryClient, case: dict) -> object:
     if op == "mget":
         return c.mget([decode_arg(k) for k in a["keys"]])
     if op == "vindex_create":
-        return c.vindex_create(a["name"], a["dim"], kind=a["kind"], backend=a["backend"])
+        return c.vindex_create(
+            a["name"], a["dim"], kind=a["kind"], backend=a["backend"]
+        )
     if op == "vindex_drop":
         return c.vindex_drop(a["name"])
     if op == "vindex_list":
@@ -97,7 +100,9 @@ def check(got: object, want: dict, c: BinaryClient) -> None:
     if "mget" in want:
         assert got == [None if v is None else decode_arg(v) for v in want["mget"]]
     if "capabilities" in want:
-        assert isinstance(got, tuple), f"native_hello should return a tuple, got {got!r}"
+        assert isinstance(got, tuple), (
+            f"native_hello should return a tuple, got {got!r}"
+        )
         version, mask = got
         assert version == want["capabilities"]["protocol_version"]
         assert mask == want["capabilities"]["vector_kind_mask"]
@@ -117,8 +122,9 @@ def native_clients(binary_server: dict) -> dict[int, BinaryClient]:
     if not CASES:
         pytest.skip(f"set {CASES_ENV} to skeg-internal/conformance")
     clients = {
-        v: BinaryClient.connect(str(binary_server["host"]), int(binary_server["port"]),
-                                version=v)
+        v: BinaryClient.connect(
+            str(binary_server["host"]), int(binary_server["port"]), version=v
+        )
         for v in (wire.VERSION_V1, wire.VERSION_V2)
     }
     yield clients
@@ -142,10 +148,14 @@ def test_native_conformance_case(case: dict, native_clients: dict) -> None:
         got = drive(c, case)
     except ServerError as e:
         if "error_contains" in want:
-            assert want["error_contains"] in str(e), f"{e!r} lacks {want['error_contains']!r}"
+            assert want["error_contains"] in str(e), (
+                f"{e!r} lacks {want['error_contains']!r}"
+            )
             return
         if "error_code" in want:
-            assert e.code == want["error_code"], f"code {e.code} != {want['error_code']}"
+            assert e.code == want["error_code"], (
+                f"code {e.code} != {want['error_code']}"
+            )
             return
         raise
     check(got, want, c)
