@@ -25,6 +25,7 @@ wheels).
 """
 from __future__ import annotations
 
+from . import _wire
 from .binary import BinaryClient, Hit, VectorKind, VectorKindV2, VectorBackend
 from .resp import RespClient
 from .errors import SkegError, ProtocolError, NotConnected, ServerError
@@ -40,16 +41,21 @@ except ImportError:
 
 
 def client(addr: str = "127.0.0.1", port: int = 7379, *,
-           prefer_native: bool = True) -> "BinaryClient":
+           prefer_native: bool = True,
+           version: int = _wire.VERSION_V1) -> "BinaryClient":
     """Open a binary-protocol connection with the best available backend.
 
     `prefer_native=False` forces the pure-Python implementation even when
     the PyO3 backend is available (useful for benchmarks and to compare
     the two paths under the same workload).
+
+    `version` picks the native frame version; both backends support v1
+    (the default) and v2. v2 is required for the TurboQuant kinds and for
+    `native_hello()`.
     """
     if prefer_native and _HAS_NATIVE:
-        return _NativeBinary(addr, port)  # type: ignore[no-any-return]
-    return BinaryClient.connect(addr, port)
+        return _NativeBinary.connect(addr, port, version=version)  # type: ignore[no-any-return]
+    return BinaryClient.connect(addr, port, version=version)
 
 
 __all__ = [

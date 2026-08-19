@@ -14,14 +14,11 @@ import pytest
 from skeg.binary import BinaryClient
 
 
-# Methods the native backend does not implement yet. It wraps the published
-# skeg-client 0.1.x, and these arrived in 0.2 (native protocol v2); the gap
-# closes when the crate is published and this crate's dependency is bumped.
-KNOWN_GAP = frozenset({
-    "stats",
-    "native_hello",
-    "supports_kind",
-})
+# Methods the native backend does not implement. Empty: it tracks the
+# pure-Python surface as of skeg-client 0.2. Anything added here needs a
+# reason, and `test_known_gap_is_still_a_gap` deletes the entry for you once
+# the backend catches up.
+KNOWN_GAP: frozenset[str] = frozenset()
 
 
 def public_methods(obj: type) -> set[str]:

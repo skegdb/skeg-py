@@ -414,12 +414,12 @@ dependencies = [
 
 [[package]]
 name = "skeg-client"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b91022b42dbd0f6b4572838d61c622ffa93ab08ec04381388938844c081906e"
+checksum = "fbd5983a482243a3f08ca9cf989d1e9264387f4741ebb1b59858c04e7d37e7f4"
 dependencies = [
  "bytes",
- "skeg-proto",
+ "skeg-proto 0.2.0",
  "socket2 0.5.10",
  "thiserror",
  "tokio",
@@ -451,13 +451,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "skeg-proto"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f522536fc83f2f10078b99897af44b4ea5d4fc44067e29954d5f959b206226c"
+dependencies = [
+ "bitflags",
+ "bytes",
+ "thiserror",
+]
+
+[[package]]
 name = "skeg-py-native"
 version = "0.1.0"
 dependencies = [
  "bytes",
  "pyo3",
  "skeg-client",
- "skeg-proto",
+ "skeg-proto 0.1.1",
  "skeg-vector",
  "tokio",
 ]

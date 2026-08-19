@@ -32,8 +32,8 @@ Three backends behind one selector (`skeg.client(...)`):
 - **PyO3 / Rust** (optional, faster framing) - `pip install skeg[fast]`
   (requires Rust toolchain at install time, or a pre-built wheel)
 
-The PyO3 path covers `BinaryClient`'s KV and vector calls, so you can
-swap with no code changes on that surface:
+The PyO3 path mirrors `BinaryClient`'s public API, so you can swap with
+no code changes:
 
 ```python
 import skeg
@@ -41,13 +41,21 @@ c = skeg.client(prefer_native=True)   # uses PyO3 if available
 c = skeg.client(prefer_native=False)  # forces pure-Python
 ```
 
-**The PyO3 backend is native protocol v1 only.** It wraps the published
-`skeg-client` 0.1.x, so `stats()`, `native_hello()`, `supports_kind()`
-and the v2 TurboQuant kinds are pure-Python only for now; the gap closes
-when `skeg-client` 0.2 is published and this crate's dependency is
-bumped. `tests/test_backend_parity.py` pins the exact list and fails if
-it drifts either way. Use the pure-Python client, or RESP3, if you need
-those.
+Both backends speak native protocol v1 and v2, including
+`native_hello()`, `supports_kind()` and the TurboQuant kinds:
+
+```python
+import skeg
+from skeg import _wire as wire
+
+c = skeg.client(prefer_native=True, version=wire.VERSION_V2)
+if c.supports_kind("tq2"):
+    c.vindex_create("notes", dim=1024, kind="tq2", backend="disk")
+```
+
+`tests/test_backend_parity.py` compares the two surfaces and fails both
+ways: when the compiled backend loses a method, and when a method listed
+as missing comes back. So the two cannot drift apart quietly.
 
 ## Install
 
