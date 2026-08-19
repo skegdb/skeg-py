@@ -36,11 +36,12 @@ def test_encode_header_layout() -> None:
 
 def test_decode_header_roundtrip() -> None:
     raw = wire.encode_header(op=wire.OP_GET, req_id=1234, payload_len=99, flags=wire.FLAG_NO_REPLY)
-    op, flags, req_id, plen = wire.decode_header(raw)
+    op, flags, req_id, plen, version = wire.decode_header(raw)
     assert op == wire.OP_GET
     assert flags == wire.FLAG_NO_REPLY
     assert req_id == 1234
     assert plen == 99
+    assert version == wire.VERSION_V1
 
 
 def test_decode_header_rejects_bad_magic() -> None:
@@ -206,3 +207,73 @@ def test_flag_bit_positions_match_server() -> None:
     assert wire.FLAG_NO_REPLY == 1 << 1
     assert wire.FLAG_BATCH == 1 << 2
     assert wire.FLAG_BATCH_END == 1 << 3
+
+
+# ── native protocol v2 ───────────────────────────────────────────────────────
+
+
+def test_header_defaults_to_v1():
+    """The version byte sits at offset 2 and stays 1 unless asked otherwise."""
+    h = wire.encode_header(wire.OP_PING, req_id=7, payload_len=0)
+    assert h[2] == wire.VERSION_V1
+    assert h[2] == 1
+
+
+def test_header_can_carry_v2():
+    h = wire.encode_header(wire.OP_PING, req_id=7, payload_len=0,
+                           version=wire.VERSION_V2)
+    assert h[2] == 2
+    # Nothing else moves: same magic, op, req_id, length.
+    assert h[:2] == struct.pack("<H", wire.MAGIC)
+    assert h[3] == wire.OP_PING
+    assert struct.unpack_from("<Q", h, 8)[0] == 7
+
+
+def test_decode_header_returns_the_version():
+    h = wire.encode_header(wire.OP_PING, req_id=9, payload_len=0,
+                           version=wire.VERSION_V2)
+    op, _flags, req_id, payload_len, version = wire.decode_header(h)
+    assert (op, req_id, payload_len, version) == (wire.OP_PING, 9, 0, 2)
+
+
+def test_decode_header_accepts_v1_and_v2_only():
+    bad = struct.pack("<HBBIQII", wire.MAGIC, 3, wire.OP_PING, 0, 1, 0, 0)
+    with pytest.raises(ValueError, match="unsupported version 3"):
+        wire.decode_header(bad)
+
+
+def test_v2_kind_codes_match_the_server():
+    """v2 maps 0..5; code 3 is TQ1, *not* the historic PQ of v1."""
+    assert wire.KIND_V2_F32 == 0
+    assert wire.KIND_V2_INT8 == 1
+    assert wire.KIND_V2_BINARY == 2
+    assert wire.KIND_V2_TQ1 == 3
+    assert wire.KIND_V2_TQ2 == 4
+    assert wire.KIND_V2_TQ4 == 5
+
+
+def test_v1_code_three_is_pq_not_tq1():
+    """The collision this protocol version exists to resolve: same byte,
+    different meaning. Keeping both constants makes that explicit."""
+    assert wire.KIND_PQ == 3
+    assert wire.KIND_V2_TQ1 == 3
+    assert wire.KIND_PQ != wire.KIND_V2_TQ2
+
+
+def test_native_hello_op_code():
+    assert wire.OP_NATIVE_HELLO == 0x84
+
+
+def test_decode_native_capabilities():
+    """Body is exactly [protocol_version, vector_kind_mask]."""
+    version, mask = wire.decode_native_capabilities(bytes([2, 0b0011_1111]))
+    assert version == 2
+    assert mask == 0b0011_1111
+    # Every v2 kind advertised by a server that supports the full set.
+    for kind in (wire.KIND_V2_F32, wire.KIND_V2_TQ1, wire.KIND_V2_TQ4):
+        assert mask & (1 << kind)
+
+
+def test_decode_native_capabilities_rejects_wrong_length():
+    with pytest.raises(ValueError):
+        wire.decode_native_capabilities(b"\x02")

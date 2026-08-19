@@ -25,7 +25,7 @@ wheels).
 """
 from __future__ import annotations
 
-from .binary import BinaryClient, Hit, VectorKind, VectorBackend
+from .binary import BinaryClient, Hit, VectorKind, VectorKindV2, VectorBackend
 from .resp import RespClient
 from .errors import SkegError, ProtocolError, NotConnected, ServerError
 
@@ -57,6 +57,7 @@ __all__ = [
     "RespClient",
     "Hit",
     "VectorKind",
+    "VectorKindV2",
     "VectorBackend",
     "SkegError",
     "ProtocolError",

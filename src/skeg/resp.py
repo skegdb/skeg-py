@@ -1,8 +1,13 @@
 """RESP2/3 client (port 6379 by default, Redis-compat wire).
 
-Speaks the subset of RESP that skeg-resp3 implements: HELLO, PING, ECHO,
-GET, SET, DEL, EXISTS, MGET, MSET, INCR/DECR, plus the SKEG.* namespace
-(STATS, WHOAMI, AUTH placeholder).
+Speaks what skeg-resp3 implements: HELLO, PING, ECHO, the KV verbs
+(GET/SET/APPEND/DEL/EXISTS/MGET/MSET/INCR/DECR/INCRBY/DECRBY), SELECT,
+and the SKEG.* namespace - admin (STATS, SHARDS, WHOAMI, AUTH), vector
+(VINDEX.*, VSET, VMSET, VDEL, VSEARCH), and the multi-tenant erasure,
+quota and QoS commands.
+
+RESP3 is the supported application protocol for skeg; the native binary
+client covers a smaller surface and is documented as legacy.
 
 Designed as a drop-in for any redis-py user who wants to point at skeg
 without changing their client code. We intentionally do NOT depend on
@@ -25,10 +30,12 @@ Multi-tenant:
 from __future__ import annotations
 
 import socket
+import struct
 import threading
 from types import TracebackType
 from typing import Iterable
 
+from .binary import Hit
 from .errors import NotConnected, ProtocolError, ServerError
 
 
@@ -73,7 +80,8 @@ class RespClient:
 
     def hello(self, version: int = 3, *,
               auth: tuple[str, str] | None = None,
-              client_name: str | None = None) -> object:
+              client_name: str | None = None,
+              setname: str | None = None) -> object:
         """`HELLO [version [AUTH user pass] [SETNAME name]]`.
 
         Returns the server's map/array of fields as a raw object
@@ -83,8 +91,9 @@ class RespClient:
         if auth is not None:
             user, password = auth
             parts += [b"AUTH", user.encode(), password.encode()]
-        if client_name is not None:
-            parts += [b"SETNAME", client_name.encode()]
+        name = client_name if client_name is not None else setname
+        if name is not None:
+            parts += [b"SETNAME", name.encode()]
         reply = self._cmd(parts)
         # Track the negotiated version so future calls know how to
         # interpret replies that differ between RESP2/3 (e.g. Map vs
@@ -142,6 +151,10 @@ class RespClient:
                 out.append(_as_bytes(item))
         return out
 
+    def append(self, key: bytes, value: bytes) -> int:
+        """APPEND key value. Returns the value's new length in bytes."""
+        return int(self._cmd([b"APPEND", key, value]))  # type: ignore[arg-type]
+
     def mset(self, pairs: dict[bytes, bytes]) -> None:
         parts: list[bytes] = [b"MSET"]
         for k, v in pairs.items():
@@ -160,6 +173,15 @@ class RespClient:
     def incrby(self, key: bytes, delta: int) -> int:
         return int(self._cmd([b"INCRBY", key, str(delta).encode()]))  # type: ignore[arg-type]
 
+    def decrby(self, key: bytes, delta: int) -> int:
+        return int(self._cmd([b"DECRBY", key, str(delta).encode()]))  # type: ignore[arg-type]
+
+    def select(self, db: int) -> None:
+        """SELECT db. skeg only has DB 0; anything else is a server error."""
+        reply = self._cmd([b"SELECT", str(db).encode()])
+        if _as_bytes(reply) != b"OK":
+            raise ProtocolError(f"unexpected SELECT reply: {reply!r}")
+
     # ── SKEG.* namespace ────────────────────────────────────────────
 
     def skeg_stats(self) -> str:
@@ -169,6 +191,152 @@ class RespClient:
     def skeg_whoami(self) -> str:
         """Return `tenant=<hex> mode=<single-tenant|tenant-aware>`."""
         return _as_bytes(self._cmd([b"SKEG.WHOAMI"])).decode("utf-8")
+
+    def skeg_shards(self) -> str:
+        """Per-shard breakdown, one `shard=N ...` line per shard."""
+        return _as_bytes(self._cmd([b"SKEG.SHARDS"])).decode("utf-8")
+
+    def skeg_auth(self, user: str, password: str) -> str:
+        """SKEG.AUTH. Reserved by the server; use `hello(3, auth=...)`."""
+        return _as_bytes(self._cmd([b"SKEG.AUTH", user.encode(), password.encode()])).decode("utf-8")
+
+    # ── vector ──────────────────────────────────────────────────────
+
+    def vindex_create(self, name: str, dim: int, *, backend: str = "flat",
+                      kind: str | None = None) -> None:
+        """`SKEG.VINDEX.CREATE name dim [kind] backend`.
+
+        `kind` is one of f32 | int8 | binary | tq1 | tq2 | tq4. Omit it to
+        take the server's default tier (tq2). `backend` is flat | disk.
+        """
+        parts = [b"SKEG.VINDEX.CREATE", name.encode(), str(dim).encode()]
+        if kind is not None:
+            parts.append(kind.encode())
+        parts.append(backend.encode())
+        reply = self._cmd(parts)
+        if _as_bytes(reply) != b"OK":
+            raise ProtocolError(f"unexpected VINDEX.CREATE reply: {reply!r}")
+
+    def vindex_drop(self, name: str) -> None:
+        reply = self._cmd([b"SKEG.VINDEX.DROP", name.encode()])
+        if _as_bytes(reply) != b"OK":
+            raise ProtocolError(f"unexpected VINDEX.DROP reply: {reply!r}")
+
+    def vindex_consolidate(self, name: str) -> None:
+        """Fold a disk index's streaming delta into its graph. No-op on flat."""
+        reply = self._cmd([b"SKEG.VINDEX.CONSOLIDATE", name.encode()])
+        if _as_bytes(reply) != b"OK":
+            raise ProtocolError(f"unexpected VINDEX.CONSOLIDATE reply: {reply!r}")
+
+    def vindex_list(self) -> list[dict[str, str]]:
+        """One dict per index: name, dim, kind, backend, n_vectors."""
+        body = _as_bytes(self._cmd([b"SKEG.VINDEX.LIST"])).decode("utf-8")
+        rows = []
+        for line in body.splitlines():
+            if not line.strip():
+                continue
+            rows.append(dict(field.split("=", 1) for field in line.split(" ") if "=" in field))
+        return rows
+
+    def vset(self, name: str, vec_id: int, vector: bytes | Iterable[float],
+             *, payload: bytes | None = None) -> None:
+        """`SKEG.VSET name id vector [PAYLOAD blob]`."""
+        parts = [b"SKEG.VSET", name.encode(), str(vec_id).encode(), _pack_vector(vector)]
+        if payload is not None:
+            parts += [b"PAYLOAD", payload]
+        reply = self._cmd(parts)
+        if _as_bytes(reply) != b"OK":
+            raise ProtocolError(f"unexpected VSET reply: {reply!r}")
+
+    def vmset(self, name: str,
+              items: Iterable[tuple[int, bytes | Iterable[float], bytes | None]]) -> int:
+        """Bulk insert. Each item is `(id, vector, payload)`; payload may be
+        None or empty for "no payload". Returns the number inserted."""
+        parts = [b"SKEG.VMSET", name.encode()]
+        for vec_id, vector, payload in items:
+            parts += [str(vec_id).encode(), _pack_vector(vector), payload or b""]
+        return int(self._cmd(parts))  # type: ignore[arg-type]
+
+    def vdel(self, name: str, vec_id: int) -> int:
+        """Returns 1 when the id was present, 0 otherwise."""
+        return int(self._cmd([b"SKEG.VDEL", name.encode(), str(vec_id).encode()]))  # type: ignore[arg-type]
+
+    def vsearch(self, name: str, query: bytes | Iterable[float], *, k: int = 10,
+                l_search: int = 0, with_payload: bool = False,
+                filter: str | None = None) -> list[Hit]:
+        """`SKEG.VSEARCH name k l_search vector [WITHPAYLOAD] [FILTER expr]`.
+
+        `l_search=0` means "use the index default". Returns hits ordered
+        best-first; `hit.payload` is set only when `with_payload` is true.
+        """
+        parts = [b"SKEG.VSEARCH", name.encode(), str(k).encode(),
+                 str(l_search).encode(), _pack_vector(query)]
+        if with_payload:
+            parts.append(b"WITHPAYLOAD")
+        if filter is not None:
+            parts += [b"FILTER", filter.encode()]
+        reply = self._cmd(parts)
+        if not isinstance(reply, list):
+            raise ProtocolError(f"VSEARCH reply not an array: {reply!r}")
+        # Flat [id, score, ...] pairs, or [id, score, payload, ...] triples.
+        stride = 3 if with_payload else 2
+        hits = []
+        for i in range(0, len(reply), stride):
+            payload = reply[i + 2] if with_payload else None
+            hits.append(Hit(
+                id=int(_as_bytes(reply[i])),
+                score=float(_as_bytes(reply[i + 1])),
+                payload=bytes(payload) if isinstance(payload, (bytes, bytearray)) else None,
+            ))
+        return hits
+
+    # ── erasure, quota, QoS (multi-tenant deployments) ──────────────
+
+    def subject_erase(self, prefix: bytes) -> int:
+        """Erase every key of the calling tenant under `prefix`. Logical
+        delete; the bytes leave disk on a later `reclaim()`."""
+        return int(self._cmd([b"SKEG.SUBJECT.ERASE", prefix]))  # type: ignore[arg-type]
+
+    def tenant_erase(self, tenant: str) -> tuple[int, int]:
+        """Admin. Erase a tenant's data. Returns (vindexes, keys)."""
+        reply = self._cmd([b"SKEG.TENANT.ERASE", tenant.encode()])
+        return _int_tuple(reply, 2, "TENANT.ERASE")  # type: ignore[return-value]
+
+    def tenant_delete(self, tenant: str) -> tuple[int, int, int]:
+        """Admin. Erase data *and* remove the identity. Returns
+        (vindexes, keys, logins_removed)."""
+        reply = self._cmd([b"SKEG.TENANT.DELETE", tenant.encode()])
+        return _int_tuple(reply, 3, "TENANT.DELETE")  # type: ignore[return-value]
+
+    def reclaim(self) -> int:
+        """Admin. Physically reclaim dead bytes. Returns bytes freed."""
+        return int(self._cmd([b"SKEG.RECLAIM"]))  # type: ignore[arg-type]
+
+    def quota_set(self, tenant: str, max_vectors: int | None,
+                  max_disk_bytes: int | None) -> None:
+        """Admin. `None` means unlimited."""
+        reply = self._cmd([b"SKEG.QUOTA.SET", tenant.encode(),
+                           _limit(max_vectors), _limit(max_disk_bytes)])
+        if _as_bytes(reply) != b"OK":
+            raise ProtocolError(f"unexpected QUOTA.SET reply: {reply!r}")
+
+    def quota_get(self, tenant: str) -> tuple[int | None, int | None]:
+        """Admin. Returns (max_vectors, max_disk_bytes); None = unlimited."""
+        reply = self._cmd([b"SKEG.QUOTA.GET", tenant.encode()])
+        return _limit_tuple(reply, 2, "QUOTA.GET")  # type: ignore[return-value]
+
+    def qos_set(self, tenant: str, rate: int | None, burst: int | None,
+                max_concurrent: int | None) -> None:
+        """Admin. `None` means unlimited."""
+        reply = self._cmd([b"SKEG.QOS.SET", tenant.encode(), _limit(rate),
+                           _limit(burst), _limit(max_concurrent)])
+        if _as_bytes(reply) != b"OK":
+            raise ProtocolError(f"unexpected QOS.SET reply: {reply!r}")
+
+    def qos_get(self, tenant: str) -> tuple[int | None, int | None, int | None]:
+        """Admin. Returns (rate, burst, max_concurrent); None = unlimited."""
+        reply = self._cmd([b"SKEG.QOS.GET", tenant.encode()])
+        return _limit_tuple(reply, 3, "QOS.GET")  # type: ignore[return-value]
 
     # ── transport ───────────────────────────────────────────────────
 
@@ -266,6 +434,32 @@ class RespClient:
             self._buf += chunk
         out, self._buf = self._buf[:n], self._buf[n:]
         return out
+
+
+def _pack_vector(v: bytes | Iterable[float]) -> bytes:
+    """Vectors go on the wire as raw little-endian f32. Bytes pass through,
+    so a caller holding a numpy buffer pays no conversion."""
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return bytes(v)
+    values = [float(x) for x in v]
+    return struct.pack(f"<{len(values)}f", *values)
+
+
+def _limit(v: int | None) -> bytes:
+    """Quota/QoS fields: `*` is the wire spelling of "unlimited"."""
+    return b"*" if v is None else str(v).encode()
+
+
+def _int_tuple(reply: object, n: int, cmd: str) -> tuple[int, ...]:
+    if not isinstance(reply, list) or len(reply) != n:
+        raise ProtocolError(f"{cmd} reply not a {n}-element array: {reply!r}")
+    return tuple(int(_as_bytes(x)) for x in reply)
+
+
+def _limit_tuple(reply: object, n: int, cmd: str) -> tuple[int | None, ...]:
+    if not isinstance(reply, list) or len(reply) != n:
+        raise ProtocolError(f"{cmd} reply not a {n}-element array: {reply!r}")
+    return tuple(None if _as_bytes(x) == b"*" else int(_as_bytes(x)) for x in reply)
 
 
 def _as_bytes(obj: object) -> bytes:

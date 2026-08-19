@@ -3,10 +3,15 @@
 Tests need a live skeg-server. We spawn one per test session (binary
 protocol) and one for the RESP3 tests (`skeg-resp3` binary).
 
-`SKEG_BIN` and `SKEG_RESP3_BIN` environment variables override the
-default paths (../../../target/release/skeg, ../../../target/release/skeg-resp3).
-If neither path nor env var is set, the tests are skipped with an
-informative reason.
+Point `SKEG_BIN` and `SKEG_RESP3_BIN` at the two binaries; without them
+the tests skip. skeg-py used to live inside the skeg repo, where the
+binaries could be guessed from a relative path. It is a standalone repo
+now, so there is nothing sensible to guess and the env vars are the way
+in:
+
+    cargo build --release --bin skeg --bin skeg-resp3   # in a skeg checkout
+    SKEG_BIN=<skeg>/target/release/skeg \
+    SKEG_RESP3_BIN=<skeg>/target/release/skeg-resp3 pytest
 """
 from __future__ import annotations
 
@@ -20,10 +25,6 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parent.parent.parent  # adapters/python/tests -> skeg/
-TARGET = REPO_ROOT / "target" / "release"
-DEFAULT_SKEG = TARGET / "skeg"
-DEFAULT_SKEG_RESP3 = TARGET / "skeg-resp3"
 
 
 def _free_port() -> int:
@@ -43,33 +44,34 @@ def _wait_tcp(port: int, timeout: float = 30) -> bool:
     return False
 
 
-def _binary_path(env_var: str, default: Path) -> Path | None:
+def _binary_path(env_var: str) -> Path | None:
+    """Resolve a server binary from its env var, or None to skip."""
     explicit = os.environ.get(env_var)
-    if explicit:
-        p = Path(explicit)
-        return p if p.exists() else None
-    return default if default.exists() else None
+    if not explicit:
+        return None
+    p = Path(explicit)
+    return p if p.exists() else None
 
 
 @pytest.fixture(scope="session")
 def skeg_binary() -> Path:
     """Absolute path to the skeg binary protocol server."""
-    p = _binary_path("SKEG_BIN", DEFAULT_SKEG)
+    p = _binary_path("SKEG_BIN")
     if p is None:
         pytest.skip(
-            f"skeg binary not found at {DEFAULT_SKEG}; set SKEG_BIN or run "
-            f"`cargo build --release -p skeg-server` from the skeg repo"
+            "set SKEG_BIN to a skeg binary "
+            "(cargo build --release --bin skeg, in a skeg checkout)"
         )
     return p
 
 
 @pytest.fixture(scope="session")
 def skeg_resp3_binary() -> Path:
-    p = _binary_path("SKEG_RESP3_BIN", DEFAULT_SKEG_RESP3)
+    p = _binary_path("SKEG_RESP3_BIN")
     if p is None:
         pytest.skip(
-            f"skeg-resp3 binary not found at {DEFAULT_SKEG_RESP3}; set "
-            f"SKEG_RESP3_BIN or run `cargo build --release`"
+            "set SKEG_RESP3_BIN to a skeg-resp3 binary "
+            "(cargo build --release --bin skeg-resp3, in a skeg checkout)"
         )
     return p
 

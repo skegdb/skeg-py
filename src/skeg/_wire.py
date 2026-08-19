@@ -2,8 +2,14 @@
 
 Header layout (24 bytes, little-endian):
 
-    [magic u16 = 0x564B][version u8 = 1][op u8][flags u32]
+    [magic u16 = 0x564B][version u8 = 1|2][op u8][flags u32]
     [req_id u64][payload_len u32][reserved u32]
+
+Protocol versions. v1 is the original wire; v2 adds the TurboQuant kinds
+(tq1/tq2/tq4) and NATIVE_HELLO capability negotiation. The kind byte 3
+means PQ in v1 and TQ1 in v2, which is the whole reason v2 exists: the
+server refuses byte 3 in a v1 frame rather than build the wrong index.
+Replies come back in the version of the request that caused them.
 
 KV payloads (request):
 
@@ -43,7 +49,13 @@ import struct
 from typing import Tuple
 
 MAGIC: int = 0x564B
-VERSION: int = 1
+#: Original native protocol. Its kind byte 3 means PQ.
+VERSION_V1: int = 1
+#: Native protocol with explicit TurboQuant kinds and NATIVE_HELLO.
+VERSION_V2: int = 2
+#: Version used when a caller does not ask for one. Stays v1: an existing
+#: caller must keep getting v1 bytes on the wire.
+VERSION: int = VERSION_V1
 HEADER_LEN: int = 24
 
 # Op codes (mirror skeg-proto/src/op.rs).
@@ -64,6 +76,8 @@ OP_VINDEX_LIST = 0x16
 OP_PING = 0x80
 OP_STATS = 0x81
 OP_SHARDS = 0x83
+#: v2 capability negotiation. The server refuses it inside a v1 frame.
+OP_NATIVE_HELLO = 0x84
 
 OP_OK = 0xC0
 OP_ERR = 0xC1
@@ -84,27 +98,43 @@ ERR_NOT_FOUND = 0x01
 ERR_INVALID_REQUEST = 0x02
 ERR_INTERNAL = 0x03
 
-# VectorKind discriminants (mirror skeg-vector::QuantKind on the wire).
+# VectorKind discriminants, native v1 (mirror skeg-vector::QuantKind).
 KIND_F32 = 0
 KIND_INT8 = 1
 KIND_BINARY = 2
+#: v1 only. The server refuses this byte in a v1 VINDEX_CREATE rather than
+#: silently building the TQ1 index that the same byte means in v2.
 KIND_PQ = 3
+
+# VectorKind discriminants, native v2. Codes 0..2 carry over; 3..5 are new.
+# Code 3 is the collision v2 exists to resolve: PQ in v1, TQ1 here.
+KIND_V2_F32 = 0
+KIND_V2_INT8 = 1
+KIND_V2_BINARY = 2
+KIND_V2_TQ1 = 3
+KIND_V2_TQ2 = 4
+KIND_V2_TQ4 = 5
 
 # VectorBackend discriminants (mirror skeg-client::VectorBackend).
 BACKEND_FLAT = 0
 BACKEND_DISK_VAMANA = 1
 
 
-def encode_header(op: int, req_id: int, payload_len: int, flags: int = 0) -> bytes:
-    """Pack the 24-byte frame header."""
+def encode_header(op: int, req_id: int, payload_len: int, flags: int = 0,
+                  version: int = VERSION) -> bytes:
+    """Pack the 24-byte frame header. Defaults to v1."""
     return struct.pack(
         "<HBBIQII",
-        MAGIC, VERSION, op, flags, req_id, payload_len, 0,
+        MAGIC, version, op, flags, req_id, payload_len, 0,
     )
 
 
-def decode_header(buf: bytes) -> Tuple[int, int, int, int]:
-    """Unpack a 24-byte header into (op, flags, req_id, payload_len)."""
+def decode_header(buf: bytes) -> Tuple[int, int, int, int, int]:
+    """Unpack a 24-byte header into (op, flags, req_id, payload_len, version).
+
+    The server answers every request in the request's own frame version, so
+    the version is part of the reply a caller may need to check.
+    """
     if len(buf) != HEADER_LEN:
         raise ValueError(f"header is {len(buf)} bytes, want {HEADER_LEN}")
     magic, version, op, flags, req_id, payload_len, _ = struct.unpack(
@@ -112,9 +142,22 @@ def decode_header(buf: bytes) -> Tuple[int, int, int, int]:
     )
     if magic != MAGIC:
         raise ValueError(f"bad magic: 0x{magic:04X} != 0x{MAGIC:04X}")
-    if version != VERSION:
+    if version not in (VERSION_V1, VERSION_V2):
         raise ValueError(f"unsupported version {version}")
-    return op, flags, req_id, payload_len
+    return op, flags, req_id, payload_len, version
+
+
+def decode_native_capabilities(payload: bytes) -> tuple[int, int]:
+    """Decode a NATIVE_HELLO reply body: `[protocol_version][kind_mask]`.
+
+    The mask has bit `k` set for every `KIND_V2_*` code `k` the server can
+    build, so `mask & (1 << KIND_V2_TQ2)` answers "is tq2 available".
+    """
+    if len(payload) != 2:
+        raise ValueError(
+            f"native hello body is {len(payload)} bytes, want 2"
+        )
+    return payload[0], payload[1]
 
 
 # ── name + f32-vec helpers (shared by vector ops) ────────────────────────────
@@ -313,6 +356,20 @@ def decode_vindex_list_response(payload: bytes) -> list[dict]:
             "n_vectors": n_vectors,
         })
     return out
+
+
+def decode_stats_response(payload: bytes) -> dict:
+    """Decode `Op::Stats` Ok body: four little-endian u64s, summed across
+    shards (`skeg-proto::response::encode_ok_stats`)."""
+    if len(payload) != 32:
+        raise ValueError(f"stats response is {len(payload)} bytes, want 32")
+    cache_bytes, evictions, n_keys, budget = struct.unpack("<QQQQ", payload)
+    return {
+        "cache_bytes": cache_bytes,
+        "cache_evictions": evictions,
+        "n_keys": n_keys,
+        "cache_budget": budget,
+    }
 
 
 def decode_shards_response(payload: bytes) -> list[dict]:

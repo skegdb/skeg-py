@@ -42,6 +42,36 @@ class VectorKind(enum.IntEnum):
             raise ValueError(f"unknown vector kind {s!r}") from e
 
 
+class VectorKindV2(enum.IntEnum):
+    """Vector kinds on native protocol v2.
+
+    Codes 0..2 match v1. Codes 3..5 are the TurboQuant tiers, and code 3 is
+    exactly where v1 and v2 disagree: PQ there, TQ1 here. A v2 frame is the
+    only way to ask for a TurboQuant index over the native protocol.
+    """
+    F32 = wire.KIND_V2_F32
+    INT8 = wire.KIND_V2_INT8
+    BINARY = wire.KIND_V2_BINARY
+    TQ1 = wire.KIND_V2_TQ1
+    TQ2 = wire.KIND_V2_TQ2
+    TQ4 = wire.KIND_V2_TQ4
+
+    @classmethod
+    def from_string(cls, s: str) -> VectorKindV2:
+        m = {
+            "f32": cls.F32, "float32": cls.F32,
+            "int8": cls.INT8,
+            "binary": cls.BINARY, "bin": cls.BINARY,
+            "tq1": cls.TQ1, "turboquant-1": cls.TQ1,
+            "tq2": cls.TQ2, "turboquant-2": cls.TQ2,
+            "tq4": cls.TQ4, "turboquant-4": cls.TQ4,
+        }
+        try:
+            return m[s.lower()]
+        except KeyError as e:
+            raise ValueError(f"unknown v2 vector kind {s!r}") from e
+
+
 class VectorBackend(enum.IntEnum):
     FLAT = wire.BACKEND_FLAT
     DISK_VAMANA = wire.BACKEND_DISK_VAMANA
@@ -70,6 +100,10 @@ class Hit:
     """
     id: int
     score: float
+    #: Opaque blob stored with the vector, when the search asked for it
+    #: (`SKEG.VSEARCH ... WITHPAYLOAD`). `None` when not requested, or when
+    #: the id has no stored payload.
+    payload: bytes | None = None
 
 
 class BinaryClient:
@@ -80,25 +114,34 @@ class BinaryClient:
     For pipelining or async use, instantiate one client per thread.
     """
 
-    def __init__(self, sock: socket.socket) -> None:
+    def __init__(self, sock: socket.socket, *, version: int = wire.VERSION_V1) -> None:
         self._sock = sock
         self._req_id = 0
         self._lock = threading.Lock()
         self._closed = False
+        #: Native protocol version stamped on every frame this client sends.
+        #: v1 by default, so an existing caller's bytes do not change. v2 is
+        #: required for the TurboQuant kinds and for `native_hello()`.
+        self.version = version
 
     # ── construction ─────────────────────────────────────────────────
 
     @classmethod
     def connect(cls, host: str = "127.0.0.1", port: int = 7379,
-                *, timeout: float = 5.0) -> "BinaryClient":
+                *, timeout: float = 5.0,
+                version: int = wire.VERSION_V1) -> "BinaryClient":
         """Open a TCP connection to a skeg-server (binary protocol).
 
         `timeout` applies to the connect call and to every request
         afterwards (set to None to disable per-request timeout).
+
+        `version` picks the native frame version. v1 is the default so an
+        existing caller's bytes are unchanged; pass `wire.VERSION_V2` for
+        the TurboQuant kinds and `native_hello()`.
         """
         sock = socket.create_connection((host, port), timeout=timeout)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        return cls(sock)
+        return cls(sock, version=version)
 
     def __enter__(self) -> "BinaryClient":
         return self
@@ -126,6 +169,24 @@ class BinaryClient:
     def ping(self) -> None:
         """Send a PING. Raises ServerError on protocol failure."""
         self._call(wire.OP_PING, b"")
+
+    def native_hello(self) -> tuple[int, int]:
+        """Ask a v2 server what it supports.
+
+        Returns `(protocol_version, vector_kind_mask)`; test the mask with
+        `mask & (1 << VectorKindV2.TQ2)`. Requires a v2 connection - a v1
+        frame gets `native hello requires protocol version 2` back, which is
+        the server refusing to answer rather than guessing.
+        """
+        body = self._call(wire.OP_NATIVE_HELLO, b"")
+        return wire.decode_native_capabilities(body)
+
+    def supports_kind(self, kind: VectorKindV2 | str) -> bool:
+        """Whether the server can build this v2 kind. One round trip."""
+        if isinstance(kind, str):
+            kind = VectorKindV2.from_string(kind)
+        _version, mask = self.native_hello()
+        return bool(mask & (1 << int(kind)))
 
     def get(self, key: bytes) -> bytes | None:
         """Return the value for `key`, or None if it does not exist.
@@ -188,7 +249,10 @@ class BinaryClient:
         the in-RAM flat layout and the on-disk Vamana graph.
         """
         if isinstance(kind, str):
-            kind = VectorKind.from_string(kind)
+            # v2 knows the TurboQuant names; v1 would silently map "tq1" to
+            # nothing, so resolve against the version actually being spoken.
+            kind = (VectorKindV2.from_string(kind) if self.version == wire.VERSION_V2
+                    else VectorKind.from_string(kind))
         if isinstance(backend, str):
             backend = VectorBackend.from_string(backend)
         payload = wire.encode_vindex_create_payload(
@@ -209,6 +273,15 @@ class BinaryClient:
         """
         body = self._call(wire.OP_VINDEX_LIST, b"")
         return wire.decode_vindex_list_response(body)
+
+    def stats(self) -> dict:
+        """Aggregate server stats, summed across shards.
+
+        Returns `cache_bytes`, `cache_evictions`, `n_keys`, `cache_budget`.
+        Use `shards()` for the per-shard breakdown these are summed from.
+        """
+        body = self._call(wire.OP_STATS, b"")
+        return wire.decode_stats_response(body)
 
     def shards(self) -> list[dict]:
         """Per-shard stats breakdown. Use for live dashboards / TUIs.
@@ -278,7 +351,8 @@ class BinaryClient:
             raise NotConnected("client is closed")
         with self._lock:
             req_id = self._next_req_id()
-            header = wire.encode_header(op, req_id, len(payload), flags=flags)
+            header = wire.encode_header(op, req_id, len(payload), flags=flags,
+                                        version=self.version)
             self._sock.sendall(header + payload)
 
     def _call(self, op: int, payload: bytes, flags: int = 0) -> bytes:
@@ -286,14 +360,20 @@ class BinaryClient:
             raise NotConnected("client is closed")
         with self._lock:
             req_id = self._next_req_id()
-            header = wire.encode_header(op, req_id, len(payload), flags=flags)
+            header = wire.encode_header(op, req_id, len(payload), flags=flags,
+                                        version=self.version)
             self._sock.sendall(header + payload)
 
             resp_head = self._recv_exact(wire.HEADER_LEN)
             try:
-                resp_op, _flags, resp_req, resp_len = wire.decode_header(resp_head)
+                resp_op, _flags, resp_req, resp_len, resp_version = wire.decode_header(resp_head)
             except ValueError as e:
                 raise ProtocolError(str(e)) from e
+            if resp_version != self.version:
+                raise ProtocolError(
+                    f"reply came back in native v{resp_version}, "
+                    f"sent v{self.version}"
+                )
             if resp_req != req_id:
                 raise ProtocolError(
                     f"req_id mismatch: sent {req_id}, got {resp_req}"
