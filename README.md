@@ -13,6 +13,19 @@ surface, and it is the one to reach for unless you have a specific
 reason not to. The native binary client covers a smaller set of
 operations and is kept for existing callers.
 
+```python
+import skeg
+with skeg.connect() as c:      # RESP3 on 6379, HELLO already negotiated
+    c.set(b"hello", b"world")
+```
+
+Two entry points, and they are not interchangeable:
+
+| Call | Wire | Port | Surface |
+| --- | --- | --- | --- |
+| `skeg.connect()` | RESP3 | 6379 | Everything |
+| `skeg.client()` | native binary | 7379 | KV + basic vectors |
+
 ## What's in the package
 
 Two synchronous clients sharing one error hierarchy:
@@ -72,10 +85,9 @@ will compile the PyO3 backend; set `SKEG_PY_PURE=1` to skip it.
 ### KV
 
 ```python
-from skeg import RespClient
+import skeg
 
-with RespClient.connect("127.0.0.1", 6379) as c:
-    c.hello(3)                           # upgrade to RESP3
+with skeg.connect("127.0.0.1", 6379) as c:
     c.set(b"hello", b"world")
     print(c.get(b"hello"))               # b"world"
     print(c.mget([b"hello", b"nope"]))   # [b"world", None]
@@ -87,10 +99,9 @@ with RespClient.connect("127.0.0.1", 6379) as c:
 ### Vectors
 
 ```python
-from skeg import RespClient
+import skeg
 
-with RespClient.connect("127.0.0.1", 6379) as c:
-    c.hello(3)
+with skeg.connect() as c:
     # kind: f32 | int8 | binary | tq1 | tq2 | tq4. Omit it for the
     # server default, tq2 - near-f32 recall at a fraction of the RAM.
     c.vindex_create("notes", dim=1024, backend="flat")
