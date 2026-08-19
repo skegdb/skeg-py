@@ -7,8 +7,6 @@ caller to the wrong port with 16 fewer methods, so both are pinned here.
 """
 from __future__ import annotations
 
-import pytest
-
 import skeg
 from skeg import BinaryClient, RespClient
 

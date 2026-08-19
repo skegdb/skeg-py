@@ -41,7 +41,7 @@ except ImportError:
 
 
 def connect(host: str = "127.0.0.1", port: int = 6379, *,
-            timeout: float = 5.0, protocol: int = 3) -> "RespClient":
+            timeout: float = 5.0, protocol: int = 3) -> RespClient:
     """Open a RESP3 connection. **The recommended way into skeg.**
 
     RESP3 carries the whole command surface - KV, vectors with payloads
