@@ -13,7 +13,6 @@ import pytest
 
 from skeg.binary import BinaryClient
 
-
 # Methods the native backend does not implement. Empty: it tracks the
 # pure-Python surface as of skeg-client 0.2. Anything added here needs a
 # reason, and `test_known_gap_is_still_a_gap` deletes the entry for you once
