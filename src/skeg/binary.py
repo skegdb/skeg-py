@@ -15,9 +15,9 @@ from __future__ import annotations
 import enum
 import socket
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Iterable
 
 from . import _wire as wire
 from .errors import NotConnected, ProtocolError, ServerError
@@ -30,7 +30,7 @@ class VectorKind(enum.IntEnum):
     PQ = wire.KIND_PQ
 
     @classmethod
-    def from_string(cls, s: str) -> "VectorKind":
+    def from_string(cls, s: str) -> VectorKind:
         m = {
             "f32": cls.F32,
             "float32": cls.F32,
@@ -86,7 +86,7 @@ class VectorBackend(enum.IntEnum):
     DISK_VAMANA = wire.BACKEND_DISK_VAMANA
 
     @classmethod
-    def from_string(cls, s: str) -> "VectorBackend":
+    def from_string(cls, s: str) -> VectorBackend:
         m = {
             "flat": cls.FLAT,
             "disk": cls.DISK_VAMANA,
@@ -145,7 +145,7 @@ class BinaryClient:
         *,
         timeout: float = 5.0,
         version: int = wire.VERSION_V1,
-    ) -> "BinaryClient":
+    ) -> BinaryClient:
         """Open a TCP connection to a skeg-server (binary protocol).
 
         `timeout` applies to the connect call and to every request
@@ -159,7 +159,7 @@ class BinaryClient:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         return cls(sock, version=version)
 
-    def __enter__(self) -> "BinaryClient":
+    def __enter__(self) -> BinaryClient:
         return self
 
     def __exit__(

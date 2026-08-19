@@ -13,7 +13,6 @@ import pytest
 
 from skeg import _wire as wire
 
-
 # ── header ───────────────────────────────────────────────────────────
 
 

@@ -38,8 +38,8 @@ def test_zero_byte_in_key_and_value(binary_server: dict) -> None:
 
 
 def test_unicode_key_via_utf8_encoding(binary_server: dict) -> None:
-    key = "città".encode("utf-8")
-    value = "café ☕".encode("utf-8")
+    key = "città".encode()
+    value = "café ☕".encode()
     with _client(binary_server) as c:
         c.set(key, value)
         assert c.get(key) == value

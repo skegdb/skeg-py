@@ -8,9 +8,7 @@ from __future__ import annotations
 
 import random
 
-
 from skeg import BinaryClient
-
 
 # Test-only convention: all VINDEX created by this suite start with this
 # prefix, so the cleanup loop can scope its drops and not wipe unrelated

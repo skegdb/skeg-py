@@ -54,8 +54,8 @@ def test_empty_value_via_resp(resp_server: dict) -> None:
 
 
 def test_unicode_key_via_resp(resp_server: dict) -> None:
-    k = "città".encode("utf-8")
-    v = "caffè".encode("utf-8")
+    k = "città".encode()
+    v = "caffè".encode()
     with _client(resp_server) as c:
         c.set(k, v)
         assert c.get(k) == v

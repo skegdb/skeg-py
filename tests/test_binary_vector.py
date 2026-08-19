@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import random
 
-
 from skeg import BinaryClient, Hit, VectorBackend, VectorKind
 
 

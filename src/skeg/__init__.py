@@ -27,9 +27,9 @@ wheels).
 from __future__ import annotations
 
 from . import _wire
-from .binary import BinaryClient, Hit, VectorKind, VectorKindV2, VectorBackend
+from .binary import BinaryClient, Hit, VectorBackend, VectorKind, VectorKindV2
+from .errors import NotConnected, ProtocolError, ServerError, SkegError
 from .resp import RespClient
-from .errors import SkegError, ProtocolError, NotConnected, ServerError
 
 # Backend selection: PyO3 if available (and not explicitly disabled),
 # else pure-Python. Importing skeg.fast forces the native backend;
@@ -73,7 +73,7 @@ def client(
     *,
     prefer_native: bool = True,
     version: int = _wire.VERSION_V1,
-) -> "BinaryClient":
+) -> BinaryClient:
     """Open a **binary-protocol** connection with the best available backend.
 
     This is the narrower door: the native wire has no payloads, no search
@@ -97,18 +97,18 @@ def client(
 
 
 __all__ = [
-    "connect",
     "BinaryClient",
-    "RespClient",
     "Hit",
+    "NotConnected",
+    "ProtocolError",
+    "RespClient",
+    "ServerError",
+    "SkegError",
+    "VectorBackend",
     "VectorKind",
     "VectorKindV2",
-    "VectorBackend",
-    "SkegError",
-    "ProtocolError",
-    "NotConnected",
-    "ServerError",
     "client",
+    "connect",
 ]
 
 __version__ = "0.2.0"

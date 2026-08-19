@@ -47,7 +47,6 @@ Err shape (any op): `[code u8][msg_len u8][msg UTF-8]`. NotFound = 0x01.
 from __future__ import annotations
 
 import struct
-from typing import Tuple
 
 MAGIC: int = 0x564B
 #: Original native protocol. Its kind byte 3 means PQ.
@@ -137,7 +136,7 @@ def encode_header(
     )
 
 
-def decode_header(buf: bytes) -> Tuple[int, int, int, int, int]:
+def decode_header(buf: bytes) -> tuple[int, int, int, int, int]:
     """Unpack a 24-byte header into (op, flags, req_id, payload_len, version).
 
     The server answers every request in the request's own frame version, so

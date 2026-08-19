@@ -33,8 +33,8 @@ from __future__ import annotations
 import socket
 import struct
 import threading
+from collections.abc import Iterable
 from types import TracebackType
-from typing import Iterable
 
 from .binary import Hit
 from .errors import NotConnected, ProtocolError, ServerError
@@ -57,12 +57,12 @@ class RespClient:
     @classmethod
     def connect(
         cls, host: str = "127.0.0.1", port: int = 6379, *, timeout: float = 5.0
-    ) -> "RespClient":
+    ) -> RespClient:
         sock = socket.create_connection((host, port), timeout=timeout)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         return cls(sock)
 
-    def __enter__(self) -> "RespClient":
+    def __enter__(self) -> RespClient:
         return self
 
     def __exit__(

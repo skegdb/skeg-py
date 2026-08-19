@@ -6,7 +6,31 @@ on:
 
 jobs:
   ci:
+    # lint: false because the shared workflow runs `pip install ruff`
+    # unpinned. ruff adds rules between minors, so that step turns red on
+    # its own as new releases land, with no change to this repo. The lint
+    # job below pins the version instead - same one the pre-push gate uses.
     uses: skegdb/.github/.github/workflows/python-ci.yml@main
+    with:
+      lint: false
+
+  lint:
+    name: ruff (pinned)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: install ruff
+        # Pin lives in pyproject's [test] extra, so the gate, this job and a
+        # developer's checkout all agree on one version.
+        run: pip install -e ".[test]"
+      - name: ruff format
+        run: ruff format --check .
+      - name: ruff check
+        run: ruff check .
 
   integration:
     name: Integration (skeg server)
