@@ -12,11 +12,13 @@ import threading
 
 import pytest
 
+from skeg._wire import VERSION_V2
 from skeg import BinaryClient, NotConnected, ServerError
 
 
 def _client(server: dict) -> BinaryClient:
-    return BinaryClient.connect(server["host"], server["port"])  # type: ignore[arg-type]
+    # v2: an f32 index is flat, and a flat index must declare it is ephemeral.
+    return BinaryClient.connect(server["host"], server["port"], version=VERSION_V2)  # type: ignore[arg-type]
 
 
 # ── value-boundary tests ─────────────────────────────────────────────
@@ -153,15 +155,21 @@ def test_get_uncreated_vindex_returns_server_error(binary_server: dict) -> None:
 
 def test_vindex_create_duplicate_surfaces_error(binary_server: dict) -> None:
     with _client(binary_server) as c:
-        c.vindex_create("dup-test", dim=4, kind="f32", backend="flat")
+        c.vindex_create(
+            "dup-test", dim=4, kind="f32", backend="flat", persistence="ephemeral"
+        )
         with pytest.raises(ServerError):
-            c.vindex_create("dup-test", dim=4, kind="f32", backend="flat")
+            c.vindex_create(
+                "dup-test", dim=4, kind="f32", backend="flat", persistence="ephemeral"
+            )
         c.vindex_drop("dup-test")
 
 
 def test_vset_wrong_dim_surfaces_error(binary_server: dict) -> None:
     with _client(binary_server) as c:
-        c.vindex_create("dim-test", dim=4, kind="f32", backend="flat")
+        c.vindex_create(
+            "dim-test", dim=4, kind="f32", backend="flat", persistence="ephemeral"
+        )
         with pytest.raises(ServerError):
             c.vset("dim-test", 1, [0.1, 0.2])  # only 2 floats, want 4
         c.vindex_drop("dim-test")
@@ -170,8 +178,8 @@ def test_vset_wrong_dim_surfaces_error(binary_server: dict) -> None:
 def test_unknown_kind_string_raises_clientside(binary_server: dict) -> None:
     # The Python wrapper validates kind/backend strings before sending.
     with _client(binary_server) as c:
-        with pytest.raises(ValueError, match="unknown vector kind"):
-            c.vindex_create("never-created", dim=4, kind="nonsense", backend="flat")
+        with pytest.raises(ValueError, match="unknown (v2 )?vector kind"):
+            c.vindex_create("never-created", dim=4, kind="nonsense")
 
 
 def test_unknown_backend_string_raises_clientside(binary_server: dict) -> None:
@@ -251,7 +259,9 @@ def test_mget_empty_input_skips_round_trip(binary_server: dict) -> None:
 def test_vset_accepts_tuple_and_generator(binary_server: dict) -> None:
     """`vset` materialises any float iterable, not just `list`."""
     with _client(binary_server) as c:
-        c.vindex_create("iter-vix", 4, kind="f32", backend="flat")
+        c.vindex_create(
+            "iter-vix", 4, kind="f32", backend="flat", persistence="ephemeral"
+        )
         try:
             # Tuple
             c.vset("iter-vix", 1, (1.0, 0.0, 0.0, 0.0))
@@ -269,7 +279,9 @@ def test_vset_accepts_numpy_array_when_available(binary_server: dict) -> None:
     Skip the test cleanly if numpy is not available rather than fail."""
     np = pytest.importorskip("numpy")
     with _client(binary_server) as c:
-        c.vindex_create("np-vix", 4, kind="f32", backend="flat")
+        c.vindex_create(
+            "np-vix", 4, kind="f32", backend="flat", persistence="ephemeral"
+        )
         try:
             arr = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
             c.vset("np-vix", 1, arr)

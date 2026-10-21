@@ -37,8 +37,9 @@ import time
 from collections.abc import Iterable
 from types import TracebackType
 
-from ._resp_codec import INCOMPLETE, Decoder, Limits, first_error
+from ._resp_codec import INCOMPLETE, Decoder, ErrorReply, Limits, first_error
 from .binary import Hit
+from .types import IndexInfo, WriteResult
 from .errors import NotConnected, OutcomeUnknown, ProtocolError, ServerError
 
 
@@ -68,6 +69,9 @@ class RespClient:
         self._lock = threading.Lock()
         self._closed = False
         self.version = 2
+        #: Changes on every login the server accepts, and only then. A handle
+        #: that captured it can tell that the connection's identity moved.
+        self.session_token = 0
 
     @classmethod
     def connect(
@@ -125,6 +129,8 @@ class RespClient:
         if name is not None:
             parts += [b"SETNAME", name.encode()]
         reply = self._cmd(parts)
+        if auth is not None:
+            self.session_token += 1
         # Track the negotiated version so future calls know how to
         # interpret replies that differ between RESP2/3 (e.g. Map vs
         # flat-Array). The client behaves identically in this minimal
@@ -235,20 +241,87 @@ class RespClient:
     # ── vector ──────────────────────────────────────────────────────
 
     def vindex_create(
-        self, name: str, dim: int, *, backend: str = "flat", kind: str | None = None
+        self,
+        name: str,
+        dim: int,
+        *,
+        kind: str = "tq2",
+        backend: str = "disk",
+        persistence: str | None = None,
+        l: int | None = None,  # noqa: E741 - the server's keyword
+        if_not_exists: bool = False,
     ) -> None:
-        """`SKEG.VINDEX.CREATE name dim [kind] backend`.
+        """`SKEG.VINDEX.CREATE name dim KIND k BACKEND b PERSISTENCE p [L n] [IFNOTEXISTS]`.
 
-        `kind` is one of f32 | int8 | binary | tq1 | tq2 | tq4. Omit it to
-        take the server's default tier (tq2). `backend` is flat | disk.
+        A disk index is durable; `persistence` defaults to that. A flat index
+        must say `persistence="ephemeral"`. `l` (disk only) is the search-list
+        size; None takes the server's. With `if_not_exists`, an existing index
+        with the same configuration is a no-op and a different one is a
+        server error naming the first field that differs.
         """
-        parts = [b"SKEG.VINDEX.CREATE", name.encode(), str(dim).encode()]
-        if kind is not None:
-            parts.append(kind.encode())
-        parts.append(backend.encode())
+        _check_count("dim", dim)
+        if backend == "flat":
+            if persistence is None:
+                raise ValueError(
+                    'a flat index needs persistence="ephemeral": it does not survive a restart'
+                )
+            if l is not None:
+                raise ValueError(
+                    "L applies to a disk index: a flat index walks no graph"
+                )
+        elif persistence is None:
+            persistence = "durable"
+        parts = [
+            b"SKEG.VINDEX.CREATE",
+            name.encode(),
+            str(dim).encode(),
+            b"KIND",
+            kind.encode(),
+            b"BACKEND",
+            backend.encode(),
+            b"PERSISTENCE",
+            persistence.encode(),
+        ]
+        if l is not None:
+            _check_count("l", l)
+            parts += [b"L", str(l).encode()]
+        if if_not_exists:
+            parts.append(b"IFNOTEXISTS")
         reply = self._cmd(parts)
         if _as_bytes(reply) != b"OK":
             raise ProtocolError(f"unexpected VINDEX.CREATE reply: {reply!r}")
+
+    def vindex_info(self, name: str) -> IndexInfo:
+        """`SKEG.VINDEX.INFO name`: the effective configuration, RESP2 or 3."""
+        reply = self._cmd([b"SKEG.VINDEX.INFO", name.encode()])
+        if isinstance(reply, list):
+            if len(reply) % 2:
+                raise ProtocolError(f"VINDEX.INFO pairs of odd length {len(reply)}")
+            reply = dict(zip(reply[::2], reply[1::2]))
+        if not isinstance(reply, dict):
+            raise ProtocolError(f"VINDEX.INFO reply not a map: {reply!r}")
+        fields = {_as_bytes(k).decode("utf-8", "replace"): v for k, v in reply.items()}
+
+        def take(key: str, typ: type) -> object:
+            if key not in fields:
+                raise ProtocolError(f"VINDEX.INFO without {key!r}")
+            v = fields.pop(key)
+            if typ is str and isinstance(v, (bytes, bytearray)):
+                return bytes(v).decode("utf-8", "replace")
+            if typ is int and isinstance(v, int) and not isinstance(v, bool):
+                return v
+            raise ProtocolError(f"VINDEX.INFO {key!r} is not a {typ.__name__}: {v!r}")
+
+        return IndexInfo(
+            dim=take("dim", int),  # type: ignore[arg-type]
+            kind=take("kind", str),  # type: ignore[arg-type]
+            backend=take("backend", str),  # type: ignore[arg-type]
+            persistence=take("persistence", str),  # type: ignore[arg-type]
+            l=take("l", int),  # type: ignore[arg-type]
+            count=take("count", int),  # type: ignore[arg-type]
+            incarnation=take("incarnation", str),  # type: ignore[arg-type]
+            extra=fields,
+        )
 
     def vindex_drop(self, name: str) -> None:
         reply = self._cmd([b"SKEG.VINDEX.DROP", name.encode()])
@@ -289,22 +362,68 @@ class RespClient:
             _pack_vector(vector),
         ]
         if payload is not None:
+            _check_payload(payload)
             parts += [b"PAYLOAD", payload]
         reply = self._cmd(parts)
         if _as_bytes(reply) != b"OK":
             raise ProtocolError(f"unexpected VSET reply: {reply!r}")
 
+    def vget(self, name: str, vec_id: int, *, dim: int | None = None) -> bytes | None:
+        """`SKEG.VGET name id`: the stored vector as little-endian f32 bytes,
+        or None when the id is absent. The payload is not returned."""
+        _check_id(vec_id)
+        reply = self._cmd([b"SKEG.VGET", name.encode(), str(vec_id).encode()])
+        if reply is None:
+            return None
+        if not isinstance(reply, (bytes, bytearray)):
+            raise ProtocolError(f"VGET reply not a bulk string: {reply!r}")
+        data = bytes(reply)
+        if not data:
+            raise ProtocolError("VGET returned an empty vector")
+        if len(data) % 4:
+            raise ProtocolError(f"VGET returned {len(data)} bytes, not a multiple of 4")
+        if dim is not None and len(data) != 4 * dim:
+            raise ProtocolError(
+                f"VGET returned {len(data) // 4} floats, index has dim {dim}"
+            )
+        return data
+
     def vmset(
         self,
         name: str,
         items: Iterable[tuple[int, bytes | Iterable[float], bytes | None]],
-    ) -> int:
-        """Bulk insert. Each item is `(id, vector, payload)`; payload may be
-        None or empty for "no payload". Returns the number inserted."""
+    ) -> list[WriteResult]:
+        """`SKEG.VMSET`: one `(id, vector, payload)` per item, payload None for
+        none. Returns one result per item, in order; a refused item does not
+        refuse the others.
+
+        An empty payload is refused before sending: on the 0.8 wire an empty
+        payload in VMSET means "no payload", so it could not be told apart.
+        """
         parts = [b"SKEG.VMSET", name.encode()]
+        ids = []
         for vec_id, vector, payload in items:
+            _check_id(vec_id)
+            if payload is not None:
+                _check_payload(payload)
+            ids.append(vec_id)
             parts += [str(vec_id).encode(), _pack_vector(vector), payload or b""]
-        return int(self._cmd(parts))  # type: ignore[arg-type]
+        if not ids:
+            return []
+        reply = self._call(parts)
+        if isinstance(reply, ErrorReply):
+            raise ServerError(reply.message)
+        if not isinstance(reply, list) or len(reply) != len(ids):
+            raise ProtocolError(f"VMSET of {len(ids)} items answered {reply!r}")
+        out = []
+        for i, (vec_id, r) in enumerate(zip(ids, reply)):
+            if isinstance(r, ErrorReply):
+                out.append(WriteResult(index=i, id=vec_id, ok=False, error=r.message))
+            elif _as_bytes(r) == b"OK":
+                out.append(WriteResult(index=i, id=vec_id, ok=True, error=None))
+            else:
+                raise ProtocolError(f"VMSET item {i} answered {r!r}")
+        return out
 
     def vdel(self, name: str, vec_id: int) -> int:
         """Returns 1 when the id was present, 0 otherwise."""
@@ -503,6 +622,27 @@ def _pack_vector(v: bytes | Iterable[float]) -> bytes:
         return bytes(v)
     values = [float(x) for x in v]
     return struct.pack(f"<{len(values)}f", *values)
+
+
+def _check_count(what: str, v: object) -> None:
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise TypeError(f"{what} must be an int, not {type(v).__name__}")
+    if v < 1:
+        raise ValueError(f"{what} must be at least 1, got {v}")
+
+
+def _check_id(v: object) -> None:
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise TypeError(f"vector id must be an int, not {type(v).__name__}")
+    if not 0 <= v < 1 << 64:
+        raise ValueError(f"vector id {v} is outside u64")
+
+
+def _check_payload(p: bytes) -> None:
+    if not p:
+        raise ValueError(
+            "empty payload: the 0.8 wire reads it as no payload; pass None for none"
+        )
 
 
 def _limit(v: int | None) -> bytes:

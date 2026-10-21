@@ -73,11 +73,11 @@ def test_mget_preserves_order(resp_server: dict) -> None:
         assert out == [b"v1", None, b"v3"]
 
 
-def test_mset_then_get(resp_server: dict) -> None:
+def test_mset_of_one_key_then_get(resp_server: dict) -> None:
+    # Several keys may span shards, which 0.8 refuses (test_resp_edge).
     with _client(resp_server) as c:
-        c.mset({b"x": b"1", b"y": b"2", b"z": b"3"})
-        for k, v in [(b"x", b"1"), (b"y", b"2"), (b"z", b"3")]:
-            assert c.get(k) == v
+        c.mset({b"x": b"1"})
+        assert c.get(b"x") == b"1"
 
 
 def test_incr_starts_at_one(resp_server: dict) -> None:
@@ -103,8 +103,8 @@ def test_incr_rejects_non_integer(resp_server: dict) -> None:
             c.incr(b"bad-counter")
 
 
-def test_skeg_stats_returns_summary(resp_server: dict) -> None:
-    with _client(resp_server) as c:
+def test_skeg_stats_returns_summary(resp_admin_server: dict) -> None:
+    with _client(resp_admin_server) as c:
         s = c.skeg_stats()
         assert "cache_bytes=" in s
         assert "n_keys=" in s

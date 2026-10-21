@@ -265,12 +265,17 @@ class BinaryClient:
         name: str,
         dim: int,
         kind: VectorKind | str = VectorKind.INT8,
-        backend: VectorBackend | str = VectorBackend.FLAT,
+        backend: VectorBackend | str = VectorBackend.DISK_VAMANA,
+        persistence: str | None = None,
     ) -> None:
         """Create a vector index named `name` with `dim` dimensions.
 
         `kind` chooses the tier-1 quantisation; `backend` picks between
         the in-RAM flat layout and the on-disk Vamana graph.
+
+        Native v1 creates durable disk indexes only. Native v2 sends the
+        persistence: a disk index is durable (the default), a flat index
+        must say `persistence="ephemeral"`.
         """
         if isinstance(kind, str):
             # v2 knows the TurboQuant names; v1 would silently map "tq1" to
@@ -282,7 +287,25 @@ class BinaryClient:
             )
         if isinstance(backend, str):
             backend = VectorBackend.from_string(backend)
-        payload = wire.encode_vindex_create_payload(name, dim, int(kind), int(backend))
+        flat = backend == VectorBackend.FLAT
+        if self.version == wire.VERSION_V1:
+            if persistence is not None or flat:
+                raise ValueError(
+                    "native v1 creates durable disk indexes only; "
+                    'use version=VERSION_V2 and persistence="ephemeral" for a flat index'
+                )
+            code = None
+        else:
+            if persistence is None:
+                if flat:
+                    raise ValueError('a flat index needs persistence="ephemeral"')
+                persistence = "durable"
+            if persistence not in ("ephemeral", "durable"):
+                raise ValueError(f"persistence {persistence!r}: ephemeral or durable")
+            code = 0 if persistence == "ephemeral" else 1
+        payload = wire.encode_vindex_create_payload(
+            name, dim, int(kind), int(backend), code
+        )
         self._call(wire.OP_VINDEX_CREATE, payload)
 
     def vindex_drop(self, name: str) -> None:
