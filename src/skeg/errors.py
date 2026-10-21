@@ -26,7 +26,21 @@ class OutcomeUnknown(ProtocolError):
     Raised when a send fails or the reply is cut off, malformed, or later
     than the deadline. The server may or may not have applied the command;
     the client never retries it. The connection is closed.
+
+    From a pipeline, `completed` holds the outcomes of the first
+    `unknown_from` commands; every command from `unknown_from` on may or
+    may not have been applied.
     """
+
+    def __init__(
+        self,
+        message: str,
+        completed: list[object] | None = None,
+        unknown_from: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.completed = completed
+        self.unknown_from = unknown_from
 
 
 class ServerError(SkegError):
