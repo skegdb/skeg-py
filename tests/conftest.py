@@ -35,6 +35,10 @@ LIVE_FIXTURES = {
 }
 
 
+# Live modules allowed to skip whole under SKEG_REQUIRE_SERVER=1, and why.
+EXCLUDED = {"test_native_backend.py": "the PyO3 backend is excluded from 0.8"}
+
+
 def _require() -> bool:
     return os.environ.get("SKEG_REQUIRE_SERVER") == "1"
 
@@ -49,6 +53,7 @@ def pytest_configure(config: pytest.Config) -> None:
             f"{', '.join(legacy)}: replaced by SKEG_SERVER_MANIFEST (one skeg binary, by path and sha256)"
         )
     config._skeg_live_passed = 0  # type: ignore[attr-defined]
+    config._skeg_live_deselected = 0  # type: ignore[attr-defined]
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -70,14 +75,48 @@ def pytest_runtest_makereport(
     if report.skipped and _require() and not hasattr(report, "wasxfail"):
         report.outcome = "failed"
         report.longrepr = f"SKEG_REQUIRE_SERVER=1: live test skipped: {report.longrepr}"
+    # An xfail that never reached its body hides a fixture that failed.
+    if report.when == "setup" and hasattr(report, "wasxfail") and _require():
+        del report.wasxfail  # else pytest does not count the failure
+        report.outcome = "failed"
+        report.longrepr = (
+            f"SKEG_REQUIRE_SERVER=1: live setup failed under xfail: {call.excinfo}"
+        )
     if report.when == "call" and report.passed:
         item.config._skeg_live_passed += 1  # type: ignore[attr-defined]
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[None]:
+    outcome = yield
+    report = outcome.get_result()
+    path = Path(str(collector.path))
+    if not (_require() and report.skipped and path.is_file()):
+        return
+    if path.name in EXCLUDED or not any(f in path.read_text() for f in LIVE_FIXTURES):
+        return
+    report.outcome = "failed"
+    report.longrepr = (
+        f"SKEG_REQUIRE_SERVER=1: {path.name} skipped at collection: {report.longrepr}"
+    )
+
+
+def pytest_deselected(items: list[pytest.Item]) -> None:
+    if items and _require():
+        live = [i for i in items if LIVE_FIXTURES & set(getattr(i, "fixturenames", ()))]
+        items[0].config._skeg_live_deselected += len(live)  # type: ignore[attr-defined]
+
+
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    if _require() and session.config._skeg_live_passed == 0:  # type: ignore[attr-defined]
+    if not _require():
+        return
+    config = session.config
+    if config._skeg_live_passed == 0:  # type: ignore[attr-defined]
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
         print("\nSKEG_REQUIRE_SERVER=1: no live test passed")
+    if n := config._skeg_live_deselected:  # type: ignore[attr-defined]
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        print(f"\nSKEG_REQUIRE_SERVER=1: {n} live test deselected")
 
 
 @pytest.fixture(scope="session")

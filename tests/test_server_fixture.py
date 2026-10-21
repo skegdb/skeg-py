@@ -273,3 +273,15 @@ def test_each_server_gets_its_own_root(fake, tmp_path: Path, logs: Path) -> None
 def test_an_unknown_protocol_is_refused(fake, tmp_path: Path) -> None:
     with pytest.raises(ServerError, match="protocol"):
         start(_manifest(fake()), "resp2", deadline=60)
+
+
+def test_a_binary_that_cannot_run_leaves_no_root(tmp_path: Path) -> None:
+    import tempfile
+
+    binary = tmp_path / "skeg"
+    binary.write_bytes(b"not a program")
+    binary.chmod(0o600)
+    before = set(Path(tempfile.gettempdir()).glob("skeg-py-live-*"))
+    with pytest.raises(PermissionError):
+        start(_manifest(binary), "resp3", deadline=2.0)
+    assert set(Path(tempfile.gettempdir()).glob("skeg-py-live-*")) == before

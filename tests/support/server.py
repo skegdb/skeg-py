@@ -160,20 +160,22 @@ def start(
         protocol,
         *(args or []),
     ]
-    with open(out, "wb") as sink:  # a file never fills up the way a pipe does
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=sink,
-            stderr=subprocess.STDOUT,
-            env=env,
-            start_new_session=True,
-        )
+    proc = None
     try:
+        with open(out, "wb") as sink:  # a file never fills up the way a pipe does
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=sink,
+                stderr=subprocess.STDOUT,
+                env=env,
+                start_new_session=True,
+            )
         host, port = _wait_listen(proc, listen, out, until)
         _wait_ready(protocol, host, port, login, until)
     except BaseException:
-        _reap(proc)
+        if proc is not None:
+            _reap(proc)
         shutil.rmtree(root, ignore_errors=True)
         raise
     return Server(proc, root, out, host, port)
@@ -220,7 +222,9 @@ def _wait_ready(
             from skeg.resp import RespClient
 
             with RespClient.connect(host, port, timeout=left) as c:
+                c._timeout = max(until - time.monotonic(), 0.001)  # one deadline
                 c.hello(3, auth=login)
+                c._timeout = max(until - time.monotonic(), 0.001)
                 if c.ping() != b"PONG":
                     raise ServerError("server not ready: PING did not answer PONG")
         else:
@@ -252,4 +256,7 @@ def _reap(proc: subprocess.Popen) -> None:
             pass
         break
     if proc.poll() is None:
-        proc.wait()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            raise ServerError(f"server pid {proc.pid} survived SIGKILL") from None
