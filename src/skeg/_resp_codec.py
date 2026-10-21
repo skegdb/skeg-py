@@ -29,7 +29,8 @@ class _Incomplete:
 
 INCOMPLETE = _Incomplete()
 
-_INT = re.compile(rb"-?[0-9]+")
+_INT = re.compile(rb"-?[0-9]{1,1000}")
+_LENGTH = re.compile(rb"-1|0|[1-9][0-9]{0,17}")
 _DOUBLE = re.compile(rb"[+-]?(inf|nan|[0-9]+(\.[0-9]*)?([eE][+-]?[0-9]+)?)")
 
 
@@ -43,6 +44,13 @@ class ErrorReply:
     def prefix(self) -> str:
         """The error code, by convention the first word: ERR, WRONGPASS, ..."""
         return self.message.split(" ", 1)[0]
+
+
+@dataclass(frozen=True)
+class Push:
+    """An out-of-band RESP3 push (`>`), never the reply to a command."""
+
+    items: list[object]
 
 
 @dataclass(frozen=True)
@@ -109,7 +117,9 @@ class Decoder:
         return int(body)
 
     def _length(self, body: bytes, nullable: bool, what: str, bound: int) -> int:
-        n = self._int(body)
+        if not _LENGTH.fullmatch(body):
+            raise ProtocolError(f"not a {what} length: {body[:64]!r}")
+        n = int(body)
         if n == -1 and nullable:
             return -1
         if n < 0:
@@ -173,6 +183,10 @@ class Decoder:
             n = self._length(body, nullable, "aggregate", lim.max_elements)
             if n < 0:
                 return None, pos
+            if marker in (b"%", b"|") and 2 * n > lim.max_elements:
+                raise ProtocolError(
+                    f"aggregate length {n} pairs over the elements limit {lim.max_elements}"
+                )
             if depth + 1 > lim.max_depth:
                 raise ProtocolError(f"nesting depth over {lim.max_depth}")
             if marker in (b"%", b"|"):
@@ -182,13 +196,13 @@ class Decoder:
                     v, pos = self._value(pos, depth + 1)
                     out[_hashable(k)] = v
                 if marker == b"|":  # attributes describe the next value
-                    return self._value(pos, depth)
+                    return self._value(pos, depth + 1)
                 return out, pos
             items = []
             for _ in range(n):
                 v, pos = self._value(pos, depth + 1)
                 items.append(v)
-            return items, pos
+            return (Push(items) if marker == b">" else items), pos
         raise ProtocolError(f"unknown RESP marker {bytes(marker)!r}")
 
 

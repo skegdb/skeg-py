@@ -69,3 +69,18 @@ class ConfigMismatch(SkegError):
         self.field = field
         self.expected = expected
         self.found = found
+
+
+class PipelineStopped(SkegError):
+    """A pipeline stopped on the caller's input: a command that does not
+    encode, or an iterable that raised (the cause).
+
+    Nothing was pending when it stopped, so the connection stays usable.
+    `completed` holds the outcomes of the first `stopped_at` commands;
+    none after them was sent.
+    """
+
+    def __init__(self, message: str, completed: list[object], stopped_at: int) -> None:
+        super().__init__(message)
+        self.completed = completed
+        self.stopped_at = stopped_at

@@ -8,7 +8,7 @@ import math
 
 import pytest
 
-from skeg._resp_codec import INCOMPLETE, Decoder, ErrorReply, Limits
+from skeg._resp_codec import INCOMPLETE, Decoder, ErrorReply, Limits, Push
 from skeg.errors import ProtocolError
 
 FRAMES: list[tuple[bytes, object]] = [
@@ -35,7 +35,7 @@ FRAMES: list[tuple[bytes, object]] = [
     ),
     (b"~2\r\n+a\r\n-ERR s\r\n", [b"a", ErrorReply("ERR s")]),
     (b"|1\r\n+ttl\r\n:3\r\n+OK\r\n", b"OK"),
-    (b">2\r\n+message\r\n+x\r\n", [b"message", b"x"]),
+    (b">2\r\n+message\r\n+x\r\n", Push([b"message", b"x"])),
     (b"*0\r\n", []),
     (b"%0\r\n", {}),
 ]

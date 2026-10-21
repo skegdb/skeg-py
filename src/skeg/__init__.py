@@ -29,7 +29,15 @@ from __future__ import annotations
 from . import _wire
 from .binary import BinaryClient, Hit, VectorBackend, VectorKind, VectorKindV2
 from .config import Backend, IndexConfig, Kind, Metric, Persistence
-from .errors import ConfigMismatch, NotConnected, ProtocolError, ServerError, SkegError
+from .errors import (
+    ConfigMismatch,
+    NotConnected,
+    OutcomeUnknown,
+    PipelineStopped,
+    ProtocolError,
+    ServerError,
+    SkegError,
+)
 from .index import Index
 from .resp import RespClient
 
@@ -109,6 +117,8 @@ __all__ = [
     "Metric",
     "Persistence",
     "NotConnected",
+    "OutcomeUnknown",
+    "PipelineStopped",
     "ProtocolError",
     "RespClient",
     "ServerError",
