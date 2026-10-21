@@ -61,7 +61,7 @@ def test_native_mget(binary_server: dict) -> None:
 def test_native_vector_roundtrip(binary_server: dict) -> None:
     c = _native(binary_server)
     try:
-        c.vindex_create("native-vix", 8, "f32", "flat")
+        c.vindex_create("native-vix", 8, "f32", "disk")
         v = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
         c.vset("native-vix", 1, v)
         got = c.vget("native-vix", 1)

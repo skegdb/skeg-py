@@ -98,11 +98,21 @@ def test_mget_64_keys(resp_server: dict) -> None:
         assert out == [f"v{i}".encode() for i in range(64)]
 
 
-def test_mset_then_mget_preserves_pairs(resp_server: dict) -> None:
+def test_mset_is_all_or_nothing(resp_server: dict) -> None:
+    # skeg 0.8 refuses an MSET whose keys span shards (CROSSSLOT) before
+    # writing any of them; there are no hash tags to pin keys together.
     with _client(resp_server) as c:
-        c.mset({b"mk1": b"v1", b"mk2": b"v2", b"mk3": b"v3"})
-        out = c.mget([b"mk1", b"mk2", b"mk3"])
-        assert out == [b"v1", b"v2", b"v3"]
+        keys = [b"mk1", b"mk2", b"mk3"]
+        c.delete(*keys)
+        try:
+            c.mset({b"mk1": b"v1", b"mk2": b"v2", b"mk3": b"v3"})
+        except ServerError as e:
+            assert e.prefix == "CROSSSLOT"
+            assert c.mget(keys) == [None, None, None]
+        else:
+            assert c.mget(keys) == [b"v1", b"v2", b"v3"]
+        c.mset({b"mk1": b"solo"})
+        assert c.mget(keys)[0] == b"solo"
 
 
 def test_exists_partial_count(resp_server: dict) -> None:
@@ -148,8 +158,8 @@ def test_incr_overflow_rejected(resp_server: dict) -> None:
 # ── SKEG.* namespace ────────────────────────────────────────────────
 
 
-def test_skeg_stats_contains_expected_fields(resp_server: dict) -> None:
-    with _client(resp_server) as c:
+def test_skeg_stats_contains_expected_fields(resp_admin_server: dict) -> None:
+    with _client(resp_admin_server) as c:
         s = c.skeg_stats()
         for field in ("cache_bytes=", "evictions=", "n_keys=", "budget="):
             assert field in s

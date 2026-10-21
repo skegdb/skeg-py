@@ -27,7 +27,12 @@ import pytest
 
 from support.server import Manifest, Server, start
 
-LIVE_FIXTURES = {"resp_server", "binary_server"}
+LIVE_FIXTURES = {
+    "resp_server",
+    "binary_server",
+    "resp_admin_server",
+    "binary_admin_server",
+}
 
 
 def _require() -> bool:
@@ -102,4 +107,21 @@ def resp_server(server_manifest: Manifest) -> Iterator[dict[str, object]]:
 @pytest.fixture(scope="session")
 def binary_server(server_manifest: Manifest) -> Iterator[dict[str, object]]:
     with start(server_manifest, "native") as srv:
+        yield _as_dict(srv)
+
+
+# The operator commands (STATS, SHARDS, ...) answer only an admin. Without
+# --tenant-auth that is a loopback peer under --admin-channel loopback.
+ADMIN = ["--admin-channel", "loopback"]
+
+
+@pytest.fixture(scope="session")
+def resp_admin_server(server_manifest: Manifest) -> Iterator[dict[str, object]]:
+    with start(server_manifest, "resp3", args=ADMIN) as srv:
+        yield _as_dict(srv)
+
+
+@pytest.fixture(scope="session")
+def binary_admin_server(server_manifest: Manifest) -> Iterator[dict[str, object]]:
+    with start(server_manifest, "native", args=ADMIN) as srv:
         yield _as_dict(srv)

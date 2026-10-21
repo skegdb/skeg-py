@@ -104,9 +104,12 @@ with skeg.connect("127.0.0.1", 6379) as c:
 import skeg
 
 with skeg.connect() as c:
-    # kind: f32 | int8 | binary | tq1 | tq2 | tq4. Omit it for the
-    # server default, tq2 - near-f32 recall at a fraction of the RAM.
-    c.vindex_create("notes", dim=1024, backend="flat")
+    # A durable disk index with the default kind, tq2. A flat index
+    # (f32 is flat only) must say it is ephemeral:
+    #   c.vindex_create("scratch", dim=1024, kind="f32", backend="flat",
+    #                   persistence="ephemeral")
+    c.vindex_create("notes", dim=1024, if_not_exists=True)
+    info = c.vindex_info("notes")  # effective dim, kind, backend, persistence, l, count
     c.vset("notes", 1, my_embedding_1024d)
     c.vset("notes", 2, another_embedding, payload=b"chapter-3")
 
@@ -120,10 +123,11 @@ with skeg.connect() as c:
         print(hit.id, hit.score, hit.payload)
 ```
 
-Bulk insert in one round trip:
+Bulk insert in one round trip, with one result per item:
 
 ```python
-c.vmset("notes", [(1, vec_a, b"payload-a"), (2, vec_b, None)])
+results = c.vmset("notes", [(1, vec_a, b"payload-a"), (2, vec_b, None)])
+failed = [r for r in results if not r.ok]  # r.index, r.id, r.error
 c.vindex_consolidate("notes")  # fold the disk delta into the graph
 ```
 
@@ -165,7 +169,7 @@ Smaller surface, less framing overhead. Two wire versions:
 from skeg import BinaryClient, VectorKindV2
 from skeg import _wire as wire
 
-# v1 (default): f32, int8 and binary kinds only.
+# v1 (default): durable disk indexes of the int8 and binary kinds.
 with BinaryClient.connect("127.0.0.1", 7379) as c:
     c.vindex_create("notes", dim=1024, kind="int8")
 
@@ -244,6 +248,24 @@ KV state on. The pytest-spawned fixture is the safe default.
 - macOS arm64, Linux x86_64, Linux aarch64 (wheels). Other targets
   build from sdist; set `SKEG_PY_PURE=1` to skip the PyO3 backend.
 - RESP2 and RESP3, and native protocol versions 1 and 2. All stable.
+
+### Changes for skeg 0.8
+
+- `RespClient.vindex_create` speaks the keyword form and defaults to a
+  durable disk index; it used to default to flat. A flat index needs
+  `persistence="ephemeral"`. `BinaryClient.vindex_create` defaults to disk
+  too; v1 creates disk indexes only, v2 sends the persistence.
+- `vmset` returns one `WriteResult` per item instead of a count.
+- An empty payload is refused before sending: the 0.8 wire reads it as no
+  payload. Pass `None` for none.
+- `MSET` across shards is refused by the server with `CROSSSLOT`, before
+  any key is written.
+- A reply that is late, cut off or malformed closes the connection and
+  raises `OutcomeUnknown` (a `ProtocolError`): the command may have been
+  applied, and is not retried. An error inside a reply no longer leaves
+  the rest of it to be read by the next command.
+- `STATS` and `SHARDS` answer only an operator: `--admin-channel loopback`
+  without `--tenant-auth`, the admin tenant with it.
 
 ## License
 

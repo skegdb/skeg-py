@@ -270,14 +270,20 @@ def decode_mget_response(payload: bytes) -> list[bytes | None]:
 # ── Vector encoders ──────────────────────────────────────────────────────────
 
 
-def encode_vindex_create_payload(name: str, dim: int, kind: int, backend: int) -> bytes:
-    """`[nlen u16][name][dim u32][kind u8][backend u8]`."""
-    return (
+def encode_vindex_create_payload(
+    name: str, dim: int, kind: int, backend: int, persistence: int | None = None
+) -> bytes:
+    """`[nlen u16][name][dim u32][kind u8][backend u8]`, then v2's
+    `[persistence u8]` (0 ephemeral, 1 durable) when given."""
+    out = (
         _put_name(name)
         + struct.pack("<I", dim)
         + struct.pack("<B", kind)
         + struct.pack("<B", backend)
     )
+    if persistence is not None:
+        out += struct.pack("<B", persistence)
+    return out
 
 
 def encode_vindex_drop_payload(name: str) -> bytes:
