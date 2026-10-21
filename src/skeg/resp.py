@@ -224,6 +224,16 @@ class RespClient:
         """Return the server's cache/stats summary as a UTF-8 string."""
         return _as_bytes(self._cmd([b"SKEG.STATS"])).decode("utf-8")
 
+    def skeg_capabilities(self) -> dict[bytes, object]:
+        """`SKEG.CAPABILITIES`: what this server offers (kinds and their
+        constraints, wire versions, defaults), as the server's map."""
+        reply = self._cmd([b"SKEG.CAPABILITIES"])
+        if isinstance(reply, list):
+            reply = dict(zip(reply[::2], reply[1::2]))
+        if not isinstance(reply, dict):
+            raise ProtocolError(f"SKEG.CAPABILITIES reply not a map: {reply!r}")
+        return reply
+
     def skeg_whoami(self) -> str:
         """Return `tenant=<hex> mode=<single-tenant|tenant-aware>`."""
         return _as_bytes(self._cmd([b"SKEG.WHOAMI"])).decode("utf-8")

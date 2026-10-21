@@ -130,11 +130,13 @@ def start(
     deadline: float = 30.0,
     login: tuple[str, str] | None = None,
     args: list[str] | None = None,
+    env: dict[str, str] | None = None,
 ) -> Server:
     """Start the manifest's binary under `protocol` and wait until it answers.
 
     `login` is sent as HELLO 3 AUTH before the readiness PING; `args` are
-    extra server flags (an auth store, `--tenant-strict`, ...).
+    extra server flags (an auth store, `--tenant-strict`, ...). `env` sets
+    server variables chosen by the test (`SKEG_SHARDS`), never inherited.
     """
     if protocol not in PROTOCOLS:
         raise ServerError(f"protocol {protocol!r}: one of {PROTOCOLS}")
@@ -144,7 +146,9 @@ def start(
     (root / "data").mkdir()
     listen = root / "listen"
     out = root / "output"
+    extra_env = env or {}
     env = {k: v for k, v in os.environ.items() if not k.startswith("SKEG_")}
+    env.update(extra_env)
     env["SKEG_LISTEN_FILE"] = str(listen)
     cmd = [
         str(manifest.binary),

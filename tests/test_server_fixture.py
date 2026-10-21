@@ -164,6 +164,19 @@ def test_the_operators_skeg_environment_does_not_reach_the_server(
         assert (logs / "env").read_text().split() == ["SKEG_LISTEN_FILE"]
 
 
+def test_variables_the_test_chooses_do_reach_the_server(
+    fake, tmp_path: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SKEG_SHARDS", "64")
+    with start(_manifest(fake()), "resp3", deadline=60, env={"SKEG_SHARDS": "4"}):
+        assert sorted((logs / "env").read_text().split()) == [
+            "SKEG_LISTEN_FILE",
+            "SKEG_SHARDS",
+        ]
+    with start(_manifest(fake()), "resp3", deadline=60):
+        assert (logs / "env").read_text().split() == ["SKEG_LISTEN_FILE"]
+
+
 def test_a_missing_binary_is_refused(fake, tmp_path: Path) -> None:
     m = _manifest(fake())
     m = Manifest.from_json(

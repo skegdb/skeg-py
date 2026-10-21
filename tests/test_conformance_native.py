@@ -32,10 +32,31 @@ def _load_cases() -> list[dict]:
     p = Path(root) / "native-cases.jsonl"
     if not p.exists():
         return []
-    return [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
+    cases = [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
+    # Hand-built payloads and raw-wire cases are validate_native.py's: a typed
+    # SDK cannot send them, and a skip here would be no evidence at all.
+    return [
+        c
+        for c in cases
+        if not ({"unvalidated", "raw_payload", "wire_only"} & c.keys())
+        and c.get("version", 1) in (wire.VERSION_V1, wire.VERSION_V2)
+    ]
 
 
 CASES = _load_cases()
+
+# The case file asks for what the server refuses: v1 f32 and binary indexes
+# on disk, which 0.8 does not offer (f32 and binary are flat-only, and v1
+# creates disk only), and two cases built on such an index. The engine's own
+# validate_native.py fails the same five; strict, so a fixed file flips them.
+CASE_FILE_DRIFT = {
+    "vindex.create.v1.f32",
+    "vindex.create.v1.binary",
+    "vindex.drop",
+    "admission.setup.index",
+    "admission.dim.mismatch.is.permanent",
+}
+PERSISTENCE = {0: "ephemeral", 1: "durable"}
 
 
 def decode_arg(v: str) -> bytes:
@@ -62,8 +83,13 @@ def drive(c: BinaryClient, case: dict) -> object:
     if op == "mget":
         return c.mget([decode_arg(k) for k in a["keys"]])
     if op == "vindex_create":
+        persistence = a.get("persistence")
         return c.vindex_create(
-            a["name"], a["dim"], kind=a["kind"], backend=a["backend"]
+            a["name"],
+            a["dim"],
+            kind=a["kind"],
+            backend=a["backend"],
+            persistence=PERSISTENCE.get(persistence, persistence),
         )
     if op == "vindex_drop":
         return c.vindex_drop(a["name"])
@@ -117,13 +143,15 @@ def check(got: object, want: dict, c: BinaryClient) -> None:
 
 
 @pytest.fixture(scope="module")
-def native_clients(binary_server: dict) -> dict[int, BinaryClient]:
+def native_clients(binary_admin_server: dict) -> dict[int, BinaryClient]:
     """One client per frame version: a client speaks a single version."""
     if not CASES:
         pytest.skip(f"set {CASES_ENV} to skeg-internal/conformance")
     clients = {
         v: BinaryClient.connect(
-            str(binary_server["host"]), int(binary_server["port"]), version=v
+            str(binary_admin_server["host"]),
+            int(binary_admin_server["port"]),
+            version=v,
         )
         for v in (wire.VERSION_V1, wire.VERSION_V2)
     }
@@ -132,20 +160,32 @@ def native_clients(binary_server: dict) -> dict[int, BinaryClient]:
         c.close()
 
 
-@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            c,
+            marks=pytest.mark.xfail(
+                strict=True, reason="case file drift, see CASE_FILE_DRIFT"
+            )
+            if c["id"] in CASE_FILE_DRIFT
+            else (),
+        )
+        for c in CASES
+    ],
+    ids=[c["id"] for c in CASES],
+)
 def test_native_conformance_case(case: dict, native_clients: dict) -> None:
-    if "unvalidated" in case:
-        pytest.skip(case["unvalidated"])
-    if "raw_payload" in case:
-        pytest.skip("hand-built payload; validate_native.py covers it")
-    if "wire_only" in case:
-        pytest.skip(case["wire_only"])
-    if case.get("version", 1) not in native_clients:
-        pytest.skip(f"client cannot speak frame version {case['version']}")
     c = native_clients[case.get("version", 1)]
     want = case["want"]
     try:
         got = drive(c, case)
+    except ValueError as e:
+        # The SDK refused before sending; the case must expect a refusal.
+        assert "error_contains" in want or "error_code" in want, (
+            f"SDK refused a valid case: {e}"
+        )
+        return
     except ServerError as e:
         if "error_contains" in want:
             assert want["error_contains"] in str(e), (
