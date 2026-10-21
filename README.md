@@ -277,6 +277,10 @@ KV state on. The pytest-spawned fixture is the safe default.
   raises `OutcomeUnknown` (a `ProtocolError`): the command may have been
   applied, and is not retried. An error inside a reply no longer leaves
   the rest of it to be read by the next command.
+- The PyO3 backend (`skeg._native`) is built against skeg-proto 0.1 and
+  does not send 0.8's CREATE persistence; with skeg 0.8 use the
+  pure-Python clients (`SKEG_PY_PURE=1`, or `skeg.pure`) until it is
+  rebuilt on the 0.8 crates.
 - `STATS` and `SHARDS` answer only an operator: `--admin-channel loopback`
   without `--tenant-auth`, the admin tenant with it.
 
