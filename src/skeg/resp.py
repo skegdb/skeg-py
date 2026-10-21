@@ -37,11 +37,17 @@ import time
 from collections.abc import Iterable
 from types import TracebackType
 
-from ._resp_codec import INCOMPLETE, Decoder, ErrorReply, Limits, first_error
+from ._resp_codec import INCOMPLETE, Decoder, ErrorReply, Limits, Push, first_error
 from .binary import Hit
 from .index import Index
 from .types import IndexInfo, WriteResult
-from .errors import NotConnected, OutcomeUnknown, ProtocolError, ServerError
+from .errors import (
+    NotConnected,
+    OutcomeUnknown,
+    PipelineStopped,
+    ProtocolError,
+    ServerError,
+)
 
 
 class RespClient:
@@ -370,6 +376,7 @@ class RespClient:
         payload: bytes | None = None,
     ) -> None:
         """`SKEG.VSET name id vector [PAYLOAD blob]`."""
+        _check_id(vec_id)
         parts = [
             b"SKEG.VSET",
             name.encode(),
@@ -430,6 +437,7 @@ class RespClient:
 
     def vdel(self, name: str, vec_id: int) -> int:
         """Returns 1 when the id was present, 0 otherwise."""
+        _check_id(vec_id)
         return int(self._cmd([b"SKEG.VDEL", name.encode(), str(vec_id).encode()]))  # type: ignore[arg-type]
 
     def vsearch(
@@ -530,9 +538,14 @@ class RespClient:
     def _call(self, parts: list[bytes]) -> object:
         """Send one command and return its whole reply, errors as values."""
         what = parts[0].decode("ascii", "replace") if parts else "command"
+        data = self._encode(parts)
         with self._lock:
-            self._send(self._encode(parts), what)
-            return self._read_reply(what)
+            try:
+                self._send(data, what)
+                return self._read_reply(what)
+            except BaseException:
+                self.close()  # a reply may be left half read
+                raise
 
     def pipeline(
         self,
@@ -549,12 +562,15 @@ class RespClient:
         only once every reply of the last has been read. Not atomic: each
         command stands alone. A late, cut-off or malformed reply raises
         `OutcomeUnknown` with the outcomes completed so far, sends nothing
-        more, and closes the connection.
+        more, and closes the connection. A command that does not encode, or
+        an iterable that raises, ends it with `PipelineStopped` once the
+        commands admitted before it are answered; the connection stays usable.
         """
         _check_count("max_commands", max_commands)
         _check_count("max_bytes", max_bytes)
         out: list[object] = []
         pending: bytes | None = None
+        stop: Exception | None = None
         it = iter(commands)
         with self._lock:
             while True:
@@ -564,16 +580,19 @@ class RespClient:
                     window.append(pending)
                     size = len(pending)
                     pending = None
-                for parts in it:
-                    data = self._encode(parts)
-                    if window and (
-                        len(window) >= max_commands or size + len(data) > max_bytes
-                    ):
-                        pending = data
-                        break
-                    window.append(data)
-                    size += len(data)
-                if not window:
+                try:
+                    for parts in it:
+                        data = self._encode(parts)
+                        if window and (
+                            len(window) >= max_commands or size + len(data) > max_bytes
+                        ):
+                            pending = data
+                            break
+                        window.append(data)
+                        size += len(data)
+                except Exception as e:
+                    stop = e  # the window admitted so far still goes out
+                if not window and stop is None:
                     return out
                 try:
                     self._send(b"".join(window), "pipeline")
@@ -587,6 +606,15 @@ class RespClient:
                     raise OutcomeUnknown(
                         str(e), completed=out, unknown_from=len(out)
                     ) from e
+                except BaseException:
+                    self.close()  # a reply may be left half read
+                    raise
+                if stop is not None:
+                    raise PipelineStopped(
+                        f"pipeline stopped at command {len(out)}: {stop}",
+                        completed=out,
+                        stopped_at=len(out),
+                    ) from stop
 
     def get_many(
         self,
@@ -644,9 +672,11 @@ class RespClient:
         while True:
             try:
                 reply = self._decoder.decode_one()
-            except ProtocolError:
+            except ProtocolError as e:
                 self.close()
-                raise
+                raise OutcomeUnknown(f"{what}: malformed reply: {e}") from e
+            if isinstance(reply, Push):
+                continue  # out of band: not this command's reply
             if reply is not INCOMPLETE:
                 return reply
             if deadline is not None:

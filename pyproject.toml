@@ -37,6 +37,8 @@ test = [
     # The array-input tests are live tests: under SKEG_REQUIRE_SERVER=1 a
     # skip for a missing numpy is a failure, so the test extra carries it.
     "numpy",
+    # Generated frames against the RESP decoder.
+    "hypothesis>=6.100,<7",
     # The pre-push gate runs `ruff format --check` and `ruff check`, so the
     # version has to be pinned: ruff adds rules between minors, and an
     # unpinned gate passes or fails depending on what each developer happens
