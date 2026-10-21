@@ -33,11 +33,13 @@ from __future__ import annotations
 import socket
 import struct
 import threading
+import time
 from collections.abc import Iterable
 from types import TracebackType
 
+from ._resp_codec import INCOMPLETE, Decoder, Limits, first_error
 from .binary import Hit
-from .errors import NotConnected, ProtocolError, ServerError
+from .errors import NotConnected, OutcomeUnknown, ProtocolError, ServerError
 
 
 class RespClient:
@@ -45,22 +47,40 @@ class RespClient:
 
     Connections start in RESP2 mode and are upgraded with `hello(3)`.
     Wire commands accept and return `bytes` (caller decides text vs binary).
+
+    `timeout` is the deadline for each whole reply, across every recv; None
+    waits forever. A reply that is late, cut off or not RESP raises
+    `OutcomeUnknown` or `ProtocolError` and closes the connection: the
+    command may have been applied, and is not retried. `limits` bounds what
+    one reply may declare.
     """
 
-    def __init__(self, sock: socket.socket) -> None:
+    def __init__(
+        self,
+        sock: socket.socket,
+        *,
+        timeout: float | None = 5.0,
+        limits: Limits | None = None,
+    ) -> None:
         self._sock = sock
-        self._buf = b""
+        self._decoder = Decoder(limits)
+        self._timeout = timeout
         self._lock = threading.Lock()
         self._closed = False
         self.version = 2
 
     @classmethod
     def connect(
-        cls, host: str = "127.0.0.1", port: int = 6379, *, timeout: float = 5.0
+        cls,
+        host: str = "127.0.0.1",
+        port: int = 6379,
+        *,
+        timeout: float | None = 5.0,
+        limits: Limits | None = None,
     ) -> RespClient:
         sock = socket.create_connection((host, port), timeout=timeout)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        return cls(sock)
+        return cls(sock, timeout=timeout, limits=limits)
 
     def __enter__(self) -> RespClient:
         return self
@@ -405,15 +425,64 @@ class RespClient:
     # ── transport ───────────────────────────────────────────────────
 
     def _cmd(self, parts: list[bytes]) -> object:
+        """Send one command, read its whole reply, raise its first error."""
+        reply = self._call(parts)
+        err = first_error(reply)
+        if err is not None:
+            raise ServerError(err.message)
+        return reply
+
+    def _call(self, parts: list[bytes]) -> object:
+        """Send one command and return its whole reply, errors as values."""
         if self._closed:
             raise NotConnected("client is closed")
+        what = parts[0].decode("ascii", "replace") if parts else "command"
         with self._lock:
-            msg = self._encode(parts)
+            if self._closed:
+                raise NotConnected("client is closed")
+            deadline = (
+                None if self._timeout is None else time.monotonic() + self._timeout
+            )
             try:
-                self._sock.sendall(msg)
-            except (OSError, ConnectionError) as e:
-                raise ProtocolError(f"send failed: {e}") from e
-            return self._read_reply()
+                self._sock.settimeout(self._timeout)
+                self._sock.sendall(self._encode(parts))
+            except OSError as e:
+                self.close()
+                raise OutcomeUnknown(
+                    f"{what}: send failed, may have been applied: {e}"
+                ) from e
+            while True:
+                try:
+                    reply = self._decoder.decode_one()
+                except ProtocolError:
+                    self.close()
+                    raise
+                if reply is not INCOMPLETE:
+                    return reply
+                if deadline is not None:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        self.close()
+                        raise OutcomeUnknown(
+                            f"{what}: no complete reply within {self._timeout}s"
+                        )
+                    self._sock.settimeout(left)
+                try:
+                    chunk = self._sock.recv(65536)
+                except TimeoutError:
+                    self.close()
+                    raise OutcomeUnknown(
+                        f"{what}: no complete reply within {self._timeout}s"
+                    ) from None
+                except OSError as e:
+                    self.close()
+                    raise OutcomeUnknown(f"{what}: recv failed: {e}") from e
+                if not chunk:
+                    self.close()
+                    raise OutcomeUnknown(
+                        f"{what}: connection closed before the reply was complete"
+                    )
+                self._decoder.feed(chunk)
 
     @staticmethod
     def _encode(parts: list[bytes]) -> bytes:
@@ -425,79 +494,6 @@ class RespClient:
             body += p
             body += b"\r\n"
         return head + bytes(body)
-
-    def _read_reply(self) -> object:
-        line = self._readline()
-        if not line:
-            raise ProtocolError("empty reply line")
-        kind, body = line[:1], line[1:]
-        if kind == b"+":  # Simple string
-            return body
-        if kind == b":":  # Integer
-            return int(body)
-        if kind == b",":  # RESP3 Double
-            return float(body)
-        if kind == b"#":  # RESP3 Bool
-            return body == b"t"
-        if kind == b"-":  # Error
-            raise ServerError(body.decode("utf-8", errors="replace"))
-        if kind == b"$" or kind == b"=":  # Bulk / verbatim
-            n = int(body)
-            if n < 0:
-                return None
-            data = self._readexact(n)
-            self._readexact(2)  # \r\n trailer
-            return data
-        if kind == b"_":  # RESP3 Null
-            return None
-        if kind == b"*":  # Array
-            n = int(body)
-            if n < 0:
-                return None
-            return [self._read_reply() for _ in range(n)]
-        if kind == b"%":  # RESP3 Map - flatten to dict
-            n = int(body)
-            out: dict[bytes, object] = {}
-            for _ in range(n):
-                k = self._read_reply()
-                v = self._read_reply()
-                if isinstance(k, (bytes, bytearray)):
-                    out[bytes(k)] = v
-                else:
-                    out[str(k).encode()] = v  # type: ignore[arg-type]
-            return out
-        if kind == b"~":  # RESP3 Set - return as list
-            n = int(body)
-            return [self._read_reply() for _ in range(n)]
-        if kind == b">":  # RESP3 Push - read + return as list
-            n = int(body)
-            return [self._read_reply() for _ in range(n)]
-        raise ProtocolError(f"unknown RESP prefix: {kind!r}")
-
-    def _readline(self) -> bytes:
-        while b"\r\n" not in self._buf:
-            try:
-                chunk = self._sock.recv(4096)
-            except (OSError, ConnectionError) as e:
-                raise ProtocolError(f"recv failed: {e}") from e
-            if not chunk:
-                raise ProtocolError("peer closed")
-            self._buf += chunk
-        line, _, rest = self._buf.partition(b"\r\n")
-        self._buf = rest
-        return line
-
-    def _readexact(self, n: int) -> bytes:
-        while len(self._buf) < n:
-            try:
-                chunk = self._sock.recv(max(4096, n - len(self._buf)))
-            except (OSError, ConnectionError) as e:
-                raise ProtocolError(f"recv failed: {e}") from e
-            if not chunk:
-                raise ProtocolError("peer closed")
-            self._buf += chunk
-        out, self._buf = self._buf[:n], self._buf[n:]
-        return out
 
 
 def _pack_vector(v: bytes | Iterable[float]) -> bytes:
