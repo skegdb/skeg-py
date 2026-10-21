@@ -1,0 +1,251 @@
+"""A skeg server for the live tests, started from a manifest that names one
+binary by path and SHA-256.
+
+Each server gets its own private root (data directory, listen file, output),
+binds 127.0.0.1:0 and reports the port through `SKEG_LISTEN_FILE`. It is
+ready only once it has answered the protocol, after the login when one is
+asked for. A single monotonic deadline covers the whole start. The server
+runs in its own process group, and that group is killed and reaped on every
+exit path: a failed start, an exception in the test body, or a normal stop.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import TracebackType
+
+PROTOCOLS = ("resp3", "native")
+_HEX40 = re.compile(r"[0-9a-f]{40}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+class ServerError(Exception):
+    """The server could not be identified, started or made ready."""
+
+
+@dataclass(frozen=True)
+class Manifest:
+    """Schema 1 of the shared server manifest (client-08 program)."""
+
+    doc: dict
+    binary: Path = field(init=False)
+
+    def __post_init__(self) -> None:
+        d = self.doc
+        bad = []
+        if d.get("schema") != 1:
+            bad.append("schema must be 1")
+        if not isinstance(d.get("source_commit"), str) or not _HEX40.fullmatch(
+            d["source_commit"]
+        ):
+            bad.append("source_commit must be 40 lowercase hex digits")
+        if not isinstance(d.get("binary_sha256"), str) or not _HEX64.fullmatch(
+            d["binary_sha256"]
+        ):
+            bad.append("binary_sha256 must be 64 lowercase hex digits")
+        if not isinstance(d.get("source_dirty"), bool):
+            bad.append("source_dirty must be a boolean")
+        path = d.get("binary_path")
+        if not isinstance(path, str) or not os.path.isabs(path):
+            bad.append("binary_path must be absolute")
+        if bad:
+            raise ServerError("manifest: " + "; ".join(bad))
+        object.__setattr__(self, "binary", Path(path))
+
+    @classmethod
+    def from_json(cls, text: str) -> Manifest:
+        try:
+            doc = json.loads(text)
+        except ValueError as e:
+            raise ServerError(f"manifest: not JSON: {e}") from e
+        if not isinstance(doc, dict):
+            raise ServerError("manifest: not an object")
+        return cls(doc)
+
+    @classmethod
+    def load(cls, path: Path) -> Manifest:
+        return cls.from_json(path.read_text())
+
+    def verify(self) -> None:
+        """The binary on disk is the one the manifest names."""
+        try:
+            data = self.binary.read_bytes()
+        except FileNotFoundError:
+            raise ServerError(f"{self.binary}: binary absent") from None
+        got = hashlib.sha256(data).hexdigest()
+        if got != self.doc["binary_sha256"]:
+            raise ServerError(
+                f"{self.binary}: sha256 {got}, manifest says {self.doc['binary_sha256']}"
+            )
+
+
+class Server:
+    """A started server. Use as a context manager; `stop()` is idempotent."""
+
+    def __init__(
+        self, proc: subprocess.Popen, root: Path, out: Path, host: str, port: int
+    ) -> None:
+        self.proc = proc
+        self.pgid = proc.pid
+        self.root = root
+        self.data_dir = root / "data"
+        self._out = out
+        self.host = host
+        self.port = port
+
+    def output(self) -> bytes:
+        """Everything the server wrote to stdout and stderr so far."""
+        return self._out.read_bytes()
+
+    def stop(self) -> None:
+        _reap(self.proc)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def __enter__(self) -> Server:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.stop()
+
+
+def start(
+    manifest: Manifest,
+    protocol: str,
+    *,
+    deadline: float = 30.0,
+    login: tuple[str, str] | None = None,
+    args: list[str] | None = None,
+) -> Server:
+    """Start the manifest's binary under `protocol` and wait until it answers.
+
+    `login` is sent as HELLO 3 AUTH before the readiness PING; `args` are
+    extra server flags (an auth store, `--tenant-strict`, ...).
+    """
+    if protocol not in PROTOCOLS:
+        raise ServerError(f"protocol {protocol!r}: one of {PROTOCOLS}")
+    manifest.verify()
+    until = time.monotonic() + deadline
+    root = Path(tempfile.mkdtemp(prefix="skeg-py-live-"))  # 0700
+    (root / "data").mkdir()
+    listen = root / "listen"
+    out = root / "output"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SKEG_")}
+    env["SKEG_LISTEN_FILE"] = str(listen)
+    cmd = [
+        str(manifest.binary),
+        "--data-dir",
+        str(root / "data"),
+        "--addr",
+        "127.0.0.1:0",
+        "--protocol",
+        protocol,
+        *(args or []),
+    ]
+    with open(out, "wb") as sink:  # a file never fills up the way a pipe does
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+            env=env,
+            start_new_session=True,
+        )
+    try:
+        host, port = _wait_listen(proc, listen, out, until)
+        _wait_ready(protocol, host, port, login, until)
+    except BaseException:
+        _reap(proc)
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+    return Server(proc, root, out, host, port)
+
+
+def _tail(out: Path) -> str:
+    try:
+        return out.read_bytes()[-4000:].decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _wait_listen(
+    proc: subprocess.Popen, listen: Path, out: Path, until: float
+) -> tuple[str, int]:
+    while True:
+        code = proc.poll()
+        if code is not None:
+            raise ServerError(
+                f"server exited with {code} before listening:\n{_tail(out)}"
+            )
+        try:
+            text = listen.read_text()
+        except FileNotFoundError:
+            text = ""
+        if text.endswith("\n"):
+            host, port = text.split()
+            return host, int(port)
+        if time.monotonic() >= until:
+            raise ServerError(
+                f"server not ready: no listen file by the deadline:\n{_tail(out)}"
+            )
+        time.sleep(0.02)
+
+
+def _wait_ready(
+    protocol: str, host: str, port: int, login: tuple[str, str] | None, until: float
+) -> None:
+    left = until - time.monotonic()
+    if left <= 0:
+        raise ServerError("server not ready: deadline passed before the protocol check")
+    try:
+        if protocol == "resp3":
+            from skeg.resp import RespClient
+
+            with RespClient.connect(host, port, timeout=left) as c:
+                c.hello(3, auth=login)
+                if c.ping() != b"PONG":
+                    raise ServerError("server not ready: PING did not answer PONG")
+        else:
+            from skeg.binary import BinaryClient
+
+            with BinaryClient.connect(host, port, timeout=left) as c:
+                c.ping()
+    except ServerError:
+        raise
+    except Exception as e:
+        raise ServerError(f"server not ready: {type(e).__name__}: {e}") from e
+
+
+def _reap(proc: subprocess.Popen) -> None:
+    """SIGTERM to the group, SIGKILL after 5 s, then reap."""
+    for sig, wait in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 5.0)):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            proc.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            continue
+        # The leader is gone; anything left in its group is killed too.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        break
+    if proc.poll() is None:
+        proc.wait()

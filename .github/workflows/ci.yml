@@ -50,8 +50,11 @@ jobs:
           git clone --depth=1 https://github.com/skegdb/skeg /tmp/skeg-ci-src
           cd /tmp/skeg-ci-src
           cargo build --release -p skeg-server --locked
-          echo "SKEG_BIN=/tmp/skeg-ci-src/target/release/skeg" >> "$GITHUB_ENV"
-          echo "SKEG_RESP3_BIN=/tmp/skeg-ci-src/target/release/skeg-resp3" >> "$GITHUB_ENV"
+          bin=/tmp/skeg-ci-src/target/release/skeg
+          printf '{"schema": 1, "source_commit": "%s", "binary_path": "%s", "binary_sha256": "%s", "source_dirty": false, "features": [], "platform": "x86_64-unknown-linux-gnu"}\n' \
+            "$(git rev-parse HEAD)" "$bin" "$(sha256sum "$bin" | cut -d' ' -f1)" > /tmp/skeg-manifest.json
+          echo "SKEG_SERVER_MANIFEST=/tmp/skeg-manifest.json" >> "$GITHUB_ENV"
+          echo "SKEG_REQUIRE_SERVER=1" >> "$GITHUB_ENV"
           # The shared conformance cases ship with the engine, so the clone
           # above is all that is needed to run this client against them.
           echo "SKEG_CONFORMANCE_DIR=/tmp/skeg-ci-src/conformance" >> "$GITHUB_ENV"
