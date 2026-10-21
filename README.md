@@ -33,8 +33,8 @@ Two synchronous clients sharing one error hierarchy:
 
 | Module | Wire | Server binary | Default port | Use case |
 | --- | --- | --- | --- | --- |
-| `skeg.RespClient` | RESP2/3 (Redis) | `skeg-resp3` | 6379 | **Recommended.** Full surface: KV, vectors, tenancy, quotas. Also a drop-in for redis-cli / redis-py |
-| `skeg.BinaryClient` | skeg-proto (native) | `skeg` | 7379 | Lower framing overhead, smaller surface. No payloads, filters or tenancy |
+| `skeg.RespClient` | RESP2/3 (Redis) | `skeg` (`--protocol resp3`) | 6379 | **Recommended.** Full surface: KV, vectors, tenancy, quotas. Also a drop-in for redis-cli / redis-py |
+| `skeg.BinaryClient` | skeg-proto (native) | `skeg --protocol native` | 7379 | Lower framing overhead, smaller surface. No payloads, filters or tenancy |
 
 What only RESP3 can do: vector payloads (`WITHPAYLOAD`), search filters,
 `VMSET` bulk insert, index consolidation, and every tenancy, quota and
@@ -185,18 +185,27 @@ silently given the wrong index.
 ## Testing
 
 ```sh
-brew tap skegdb/tap
-brew install skeg
 git clone https://github.com/skegdb/skeg-py
 cd skeg-py
 pip install -e '.[test]'
-SKEG_BIN=$(which skeg) SKEG_RESP3_BIN=$(which skeg-resp3) pytest
+SKEG_SERVER_MANIFEST=/path/manifest.json pytest
 ```
 
-The fixture spawns one server per session and tears it down at the end.
-Both env vars are required: skeg-py used to live inside the skeg repo,
-where the binaries could be found by relative path, and no longer does.
-Tests that need a server skip without them.
+The live tests run against one `skeg` binary, named by a manifest:
+
+```json
+{"schema": 1, "source_commit": "<40 hex>", "binary_path": "/abs/path/skeg",
+ "binary_sha256": "<64 hex>", "source_dirty": false, "features": [],
+ "platform": "aarch64-apple-darwin"}
+```
+
+A binary whose SHA-256 differs from the manifest's is refused. The same
+binary is started under `--protocol resp3` and `--protocol native`, each on
+a private directory and a free loopback port, and is ready only once it has
+answered the protocol. The operator's `SKEG_*` environment is not passed to
+it. Without a manifest the live tests skip; with `SKEG_REQUIRE_SERVER=1` a
+missing manifest, a skipped live test, or a run in which no live test
+passed is a failure. `SKEG_BIN` and `SKEG_RESP3_BIN` are no longer read.
 
 ### Conformance suite
 
@@ -205,8 +214,8 @@ and `tests/test_conformance_native.py` run the shared case files that
 every skeg client is checked against, driving this SDK's public methods:
 
 ```sh
-SKEG_CONFORMANCE_DIR=<skeg-internal>/conformance \
-SKEG_BIN=$(which skeg) SKEG_RESP3_BIN=$(which skeg-resp3) pytest
+SKEG_CONFORMANCE_DIR=<skeg>/conformance \
+SKEG_SERVER_MANIFEST=/path/manifest.json pytest
 ```
 
 Without `SKEG_CONFORMANCE_DIR` those tests skip. Cases marked `wire_only`
