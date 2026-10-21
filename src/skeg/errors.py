@@ -20,14 +20,25 @@ class ProtocolError(SkegError):
     """
 
 
+class OutcomeUnknown(ProtocolError):
+    """The request may have been sent, and no complete reply came back.
+
+    Raised when a send fails or the reply is cut off, malformed, or later
+    than the deadline. The server may or may not have applied the command;
+    the client never retries it. The connection is closed.
+    """
+
+
 class ServerError(SkegError):
     """Server returned a typed error response.
 
     `code` is the protocol-level error byte (see skeg-proto Op::Err
-    payload); `message` is the human-readable body the server sent.
+    payload); `message` is the human-readable body the server sent, and
+    `prefix` its first word on RESP (ERR, WRONGPASS, NOAUTH, ...).
     """
 
     def __init__(self, message: str, code: int = 0) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.prefix = message.split(" ", 1)[0]
