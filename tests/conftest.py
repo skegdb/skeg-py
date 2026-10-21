@@ -65,7 +65,9 @@ def pytest_runtest_makereport(
     report = outcome.get_result()
     if item.get_closest_marker("live") is None:
         return
-    if report.skipped and _require():
+    # An expected failure (xfail, strict or not) is reported as skipped too;
+    # it ran, so it is not the skip this gate refuses.
+    if report.skipped and _require() and not hasattr(report, "wasxfail"):
         report.outcome = "failed"
         report.longrepr = f"SKEG_REQUIRE_SERVER=1: live test skipped: {report.longrepr}"
     if report.when == "call" and report.passed:
@@ -89,6 +91,11 @@ def server_manifest() -> Manifest:
     return Manifest.load(Path(path))
 
 
+# Pinned, not the host's core count: the conformance cases' same-shard keys
+# assume four shards, and the other tests should not vary with the machine.
+SERVER_ENV = {"SKEG_SHARDS": "4"}
+
+
 def _as_dict(srv: Server) -> dict[str, object]:
     return {
         "host": srv.host,
@@ -100,13 +107,13 @@ def _as_dict(srv: Server) -> dict[str, object]:
 
 @pytest.fixture(scope="session")
 def resp_server(server_manifest: Manifest) -> Iterator[dict[str, object]]:
-    with start(server_manifest, "resp3") as srv:
+    with start(server_manifest, "resp3", env=SERVER_ENV) as srv:
         yield _as_dict(srv)
 
 
 @pytest.fixture(scope="session")
 def binary_server(server_manifest: Manifest) -> Iterator[dict[str, object]]:
-    with start(server_manifest, "native") as srv:
+    with start(server_manifest, "native", env=SERVER_ENV) as srv:
         yield _as_dict(srv)
 
 
@@ -117,11 +124,11 @@ ADMIN = ["--admin-channel", "loopback"]
 
 @pytest.fixture(scope="session")
 def resp_admin_server(server_manifest: Manifest) -> Iterator[dict[str, object]]:
-    with start(server_manifest, "resp3", args=ADMIN) as srv:
+    with start(server_manifest, "resp3", args=ADMIN, env=SERVER_ENV) as srv:
         yield _as_dict(srv)
 
 
 @pytest.fixture(scope="session")
 def binary_admin_server(server_manifest: Manifest) -> Iterator[dict[str, object]]:
-    with start(server_manifest, "native", args=ADMIN) as srv:
+    with start(server_manifest, "native", args=ADMIN, env=SERVER_ENV) as srv:
         yield _as_dict(srv)

@@ -20,7 +20,11 @@ from pathlib import Path
 
 import pytest
 
+import dataclasses
+import re
+
 from skeg import RespClient
+from skeg._resp_codec import ErrorReply
 from skeg.errors import ServerError
 
 CASES_ENV = "SKEG_CONFORMANCE_DIR"
@@ -39,9 +43,28 @@ def _load_cases() -> list[dict]:
     if p is None:
         return []
     cases = [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
-    # Only the profile this fixture can serve: a plain single-tenant server.
-    return [c for c in cases if c.get("profile", "anon") == "anon"]
+    # Only the profile this fixture can serve: a single-tenant server whose
+    # loopback peer is the operator, as validate.py starts it. Cases about the
+    # raw wire, or that the SDK by design cannot express, are not collected:
+    # validate.py covers them, and a skip here would be no evidence at all.
+    return [
+        c
+        for c in cases
+        if c.get("profile", "anon") == "anon"
+        and "wire_only" not in c
+        and "unvalidated" not in c
+        and c["id"] not in SDK_INEXPRESSIBLE
+    ]
 
+
+# A typed SDK has no way to send these; the server's answer to them is
+# validate.py's to check.
+SDK_INEXPRESSIBLE = {
+    "vindex.create.unknown.keyword.is.refused": "an unknown CREATE keyword",
+    "vindex.create.l.twice.is.refused": "L given twice",
+    "admission.unknown.command.is.permanent": "an unknown command",
+    "vindex.info.arity": "INFO without a name",
+}
 
 CASES = _load_cases()
 
@@ -69,7 +92,15 @@ def drive(c: RespClient, cmd: list[str]) -> object:
     text = list(cmd[1:])
 
     if verb == "HELLO":
-        return c.hello(int(text[0]), setname=text[2] if len(text) > 2 else None)
+        up = [x.upper() for x in text]
+        auth = None
+        if "AUTH" in up:
+            i = up.index("AUTH")
+            auth = (text[i + 1], text[i + 2])
+        name = text[up.index("SETNAME") + 1] if "SETNAME" in up else None
+        return c.hello(int(text[0]), auth=auth, setname=name)
+    if verb == "SKEG.CAPABILITIES":
+        return c.skeg_capabilities()
     if verb == "PING":
         return c.ping(a[0] if a else None)
     if verb == "ECHO":
@@ -114,8 +145,13 @@ def drive(c: RespClient, cmd: list[str]) -> object:
             " ".join(f"{k}={v}" for k, v in row.items()) for row in rows
         ).encode()
     if verb == "SKEG.VINDEX.CREATE":
-        kind = text[2] if len(text) == 4 else None
-        return c.vindex_create(text[0], int(text[1]), backend=text[-1], kind=kind)
+        return c.vindex_create(text[0], int(text[1]), **_create_kwargs(text[2:]))
+    if verb == "SKEG.VINDEX.INFO":
+        info = c.vindex_info(*text)
+        fields = {k: v for k, v in dataclasses.asdict(info).items() if k != "extra"}
+        return {**fields, **info.extra}
+    if verb == "SKEG.VGET":
+        return c.vget(text[0], int(text[1]))
     if verb == "SKEG.VINDEX.DROP":
         return c.vindex_drop(*text)
     if verb == "SKEG.VINDEX.CONSOLIDATE":
@@ -124,8 +160,14 @@ def drive(c: RespClient, cmd: list[str]) -> object:
         payload = a[4] if len(a) > 4 else None
         return c.vset(text[0], int(text[1]), a[2], payload=payload)
     if verb == "SKEG.VMSET":
-        items = [(int(text[i]), a[i + 1], a[i + 2]) for i in range(1, len(a), 3)]
-        return c.vmset(text[0], items)
+        # An empty payload on the wire means none, which the SDK spells None.
+        items = [
+            (int(text[i]), a[i + 1], a[i + 2] or None) for i in range(1, len(a), 3)
+        ]
+        return [
+            b"OK" if r.ok else ErrorReply(r.error or "")
+            for r in c.vmset(text[0], items)
+        ]
     if verb == "SKEG.VDEL":
         return c.vdel(text[0], int(text[1]))
     if verb == "SKEG.VSEARCH":
@@ -169,6 +211,35 @@ def drive(c: RespClient, cmd: list[str]) -> object:
     raise KeyError(f"no SDK method drives {verb!r}")
 
 
+def _create_kwargs(rest: list[str]) -> dict[str, object]:
+    """Both CREATE forms, as the SDK's keyword arguments."""
+    up = [x.upper() for x in rest]
+    if len(rest) <= 2 and not (up and up[0] in ("KIND", "BACKEND")):
+        kw: dict[str, object] = {"backend": rest[-1]}
+        if len(rest) == 2:
+            kw["kind"] = rest[0]
+        return kw
+    kw = {}
+    i = 0
+    while i < len(rest):
+        word = up[i]
+        if word == "IFNOTEXISTS":
+            kw["if_not_exists"] = True
+            i += 1
+            continue
+        value = rest[i + 1]
+        kw[
+            {
+                "KIND": "kind",
+                "BACKEND": "backend",
+                "PERSISTENCE": "persistence",
+                "L": "l",
+            }[word]
+        ] = int(value) if word == "L" else value
+        i += 2
+    return kw
+
+
 def _limit_arg(v: str) -> int | None:
     """`*` is the wire spelling of unlimited; the SDK takes None."""
     return None if v == "*" else int(v)
@@ -188,6 +259,10 @@ def check(got: object, want: dict) -> None:
     Wire-level markers (simple vs bulk) are validate.py's job; here the
     value is what matters, because the value is what an SDK caller sees.
     """
+    if isinstance(got, ErrorReply):
+        assert "error_contains" in want, f"unexpected error item: {got.message}"
+        assert want["error_contains"] in got.message
+        return
     if "error_contains" in want:
         pytest.fail(
             f"expected ServerError containing {want['error_contains']!r}, got {got!r}"
@@ -218,7 +293,7 @@ def check(got: object, want: dict) -> None:
             assert len(got) == want["array_len"]
         for i, item in enumerate(want.get("items", [])):
             check(got[i], item)
-    elif "map_has" in want or "map_field" in want:
+    elif "map_has" in want or "map_field" in want or "map_field_matches" in want:
         assert isinstance(got, dict), f"expected a dict, got {got!r}"
         keys = {as_bytes(k).decode() for k in got}
         for k in want.get("map_has", []):
@@ -229,16 +304,23 @@ def check(got: object, want: dict) -> None:
                 int(as_bytes(actual)) == v
                 if isinstance(v, int)
                 else as_bytes(actual) == as_bytes(v)
-            )
+            ), f"{k}: {actual!r} != {v!r}"
+        for k, pattern in want.get("map_field_matches", {}).items():
+            actual = got.get(k.encode(), got.get(k))  # type: ignore[union-attr]
+            assert re.fullmatch(pattern, as_bytes(actual).decode()), f"{k}: {actual!r}"
     elif "any" in want:
         pass
+    else:
+        pytest.fail(f"no matcher in {sorted(want)}: the runner cannot judge this case")
 
 
 @pytest.fixture(scope="module")
-def conformance_client(resp_server: dict) -> RespClient:
+def conformance_client(resp_admin_server: dict) -> RespClient:
     if not CASES:
         pytest.skip(f"set {CASES_ENV} to skeg-internal/conformance")
-    c = RespClient.connect(str(resp_server["host"]), int(resp_server["port"]))
+    c = RespClient.connect(
+        str(resp_admin_server["host"]), int(resp_admin_server["port"])
+    )
     c.hello(3)  # cases assume RESP3 typing unless they renegotiate themselves
     yield c
     c.close()
@@ -246,24 +328,26 @@ def conformance_client(resp_server: dict) -> RespClient:
 
 @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
 def test_conformance_case(
-    case: dict, conformance_client: RespClient, resp_server: dict
+    case: dict, conformance_client: RespClient, resp_admin_server: dict
 ) -> None:
-    if "unvalidated" in case:
-        pytest.skip(case["unvalidated"])
-    if "wire_only" in case:
-        pytest.skip(case["wire_only"])
     want = case["want"]
     # HELLO renegotiates the protocol version, so it gets its own connection
     # rather than stranding the shared one.
     fresh = case["cmd"][0].upper() == "HELLO"
     c = (
-        RespClient.connect(str(resp_server["host"]), int(resp_server["port"]))
+        RespClient.connect(
+            str(resp_admin_server["host"]), int(resp_admin_server["port"])
+        )
         if fresh
         else conformance_client
     )
     try:
         try:
             got = drive(c, case["cmd"])
+        except ValueError as e:
+            # The SDK refused before sending; the case must expect a refusal.
+            assert "error_contains" in want, f"SDK refused a valid case: {e}"
+            return
         except ServerError as e:
             assert "error_contains" in want, f"unexpected server error: {e}"
             assert want["error_contains"] in str(e), (

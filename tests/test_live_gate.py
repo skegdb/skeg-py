@@ -94,3 +94,27 @@ def test_the_two_binary_variables_are_refused(
     r = suite.runpytest()
     assert r.ret == pytest.ExitCode.USAGE_ERROR
     r.stderr.fnmatch_lines([f"*{legacy}: replaced by SKEG_SERVER_MANIFEST*"])
+
+
+def test_required_and_an_expected_failure_is_not_a_skip(
+    suite: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SKEG_REQUIRE_SERVER", "1")
+    suite.makeconftest(
+        (HERE / "conftest.py").read_text()
+        + '\n\n@pytest.fixture(scope="session")\ndef server_manifest():\n    return None\n'
+        + '\n\n@pytest.fixture(scope="session")\ndef resp_server(server_manifest):\n    return {"port": 1}\n'
+    )
+    suite.makepyfile(
+        test_a=LIVE
+        + """
+import pytest
+
+@pytest.mark.xfail(strict=True, reason="known")
+def test_known(resp_server):
+    assert False
+"""
+    )
+    r = suite.runpytest()
+    r.assert_outcomes(passed=1, xfailed=1)
+    assert r.ret == pytest.ExitCode.OK
