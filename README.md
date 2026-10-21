@@ -131,6 +131,19 @@ failed = [r for r in results if not r.ok]  # r.index, r.id, r.error
 c.vindex_consolidate("notes")  # fold the disk delta into the graph
 ```
 
+Many reads in pipelined windows, one outcome per request, in order (a
+refused one is a `ServerError` value, an absent id `None`):
+
+```python
+vectors = c.get_many("notes", [1, 2, 3], dim=1024)
+results = c.search_many("notes", [q1, q2], k=10)
+outcomes = c.pipeline([[b"INCR", b"a"], [b"GET", b"b"]], max_commands=128)
+```
+
+A pipeline is not atomic. A window is sent only after every reply of the
+previous one has been read; if a reply is lost, `OutcomeUnknown.completed`
+holds the outcomes so far and nothing more is sent.
+
 ### Vectors (on-disk Vamana)
 
 Build the index offline (one-shot), then point the client at the served

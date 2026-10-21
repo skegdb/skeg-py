@@ -382,21 +382,9 @@ class RespClient:
         """`SKEG.VGET name id`: the stored vector as little-endian f32 bytes,
         or None when the id is absent. The payload is not returned."""
         _check_id(vec_id)
-        reply = self._cmd([b"SKEG.VGET", name.encode(), str(vec_id).encode()])
-        if reply is None:
-            return None
-        if not isinstance(reply, (bytes, bytearray)):
-            raise ProtocolError(f"VGET reply not a bulk string: {reply!r}")
-        data = bytes(reply)
-        if not data:
-            raise ProtocolError("VGET returned an empty vector")
-        if len(data) % 4:
-            raise ProtocolError(f"VGET returned {len(data)} bytes, not a multiple of 4")
-        if dim is not None and len(data) != 4 * dim:
-            raise ProtocolError(
-                f"VGET returned {len(data) // 4} floats, index has dim {dim}"
-            )
-        return data
+        return _vector(
+            self._cmd([b"SKEG.VGET", name.encode(), str(vec_id).encode()]), dim
+        )
 
     def vmset(
         self,
@@ -454,35 +442,8 @@ class RespClient:
         `l_search=0` means "use the index default". Returns hits ordered
         best-first; `hit.payload` is set only when `with_payload` is true.
         """
-        parts = [
-            b"SKEG.VSEARCH",
-            name.encode(),
-            str(k).encode(),
-            str(l_search).encode(),
-            _pack_vector(query),
-        ]
-        if with_payload:
-            parts.append(b"WITHPAYLOAD")
-        if filter is not None:
-            parts += [b"FILTER", filter.encode()]
-        reply = self._cmd(parts)
-        if not isinstance(reply, list):
-            raise ProtocolError(f"VSEARCH reply not an array: {reply!r}")
-        # Flat [id, score, ...] pairs, or [id, score, payload, ...] triples.
-        stride = 3 if with_payload else 2
-        hits = []
-        for i in range(0, len(reply), stride):
-            payload = reply[i + 2] if with_payload else None
-            hits.append(
-                Hit(
-                    id=int(_as_bytes(reply[i])),
-                    score=float(_as_bytes(reply[i + 1])),
-                    payload=bytes(payload)
-                    if isinstance(payload, (bytes, bytearray))
-                    else None,
-                )
-            )
-        return hits
+        parts = _vsearch_parts(name, query, k, l_search, with_payload, filter)
+        return _hits(self._cmd(parts), with_payload)
 
     # ── erasure, quota, QoS (multi-tenant deployments) ──────────────
 
@@ -563,55 +524,150 @@ class RespClient:
 
     def _call(self, parts: list[bytes]) -> object:
         """Send one command and return its whole reply, errors as values."""
-        if self._closed:
-            raise NotConnected("client is closed")
         what = parts[0].decode("ascii", "replace") if parts else "command"
         with self._lock:
-            if self._closed:
-                raise NotConnected("client is closed")
-            deadline = (
-                None if self._timeout is None else time.monotonic() + self._timeout
-            )
-            try:
-                self._sock.settimeout(self._timeout)
-                self._sock.sendall(self._encode(parts))
-            except OSError as e:
-                self.close()
-                raise OutcomeUnknown(
-                    f"{what}: send failed, may have been applied: {e}"
-                ) from e
+            self._send(self._encode(parts), what)
+            return self._read_reply(what)
+
+    def pipeline(
+        self,
+        commands: Iterable[list[bytes]],
+        *,
+        max_commands: int = 128,
+        max_bytes: int = 4 * 1024 * 1024,
+    ) -> list[object]:
+        """Send commands in windows and return one outcome per command, in
+        order: the reply, or a `ServerError` value for a refused command.
+
+        A window holds at most `max_commands` commands and `max_bytes`
+        encoded bytes (always at least one command); the next window is sent
+        only once every reply of the last has been read. Not atomic: each
+        command stands alone. A late, cut-off or malformed reply raises
+        `OutcomeUnknown` with the outcomes completed so far, sends nothing
+        more, and closes the connection.
+        """
+        _check_count("max_commands", max_commands)
+        _check_count("max_bytes", max_bytes)
+        out: list[object] = []
+        pending: bytes | None = None
+        it = iter(commands)
+        with self._lock:
             while True:
+                window: list[bytes] = []
+                size = 0
+                if pending is not None:
+                    window.append(pending)
+                    size = len(pending)
+                    pending = None
+                for parts in it:
+                    data = self._encode(parts)
+                    if window and (
+                        len(window) >= max_commands or size + len(data) > max_bytes
+                    ):
+                        pending = data
+                        break
+                    window.append(data)
+                    size += len(data)
+                if not window:
+                    return out
                 try:
-                    reply = self._decoder.decode_one()
-                except ProtocolError:
-                    self.close()
-                    raise
-                if reply is not INCOMPLETE:
-                    return reply
-                if deadline is not None:
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        self.close()
-                        raise OutcomeUnknown(
-                            f"{what}: no complete reply within {self._timeout}s"
+                    self._send(b"".join(window), "pipeline")
+                    for _ in window:
+                        reply = self._read_reply("pipeline")
+                        err = first_error(reply)
+                        out.append(
+                            ServerError(err.message) if err is not None else reply
                         )
-                    self._sock.settimeout(left)
-                try:
-                    chunk = self._sock.recv(65536)
-                except TimeoutError:
+                except ProtocolError as e:
+                    raise OutcomeUnknown(
+                        str(e), completed=out, unknown_from=len(out)
+                    ) from e
+
+    def get_many(
+        self,
+        name: str,
+        ids: Iterable[int],
+        *,
+        dim: int | None = None,
+        window: int = 128,
+    ) -> list[bytes | None | ServerError]:
+        """`vget` for each id, pipelined: one outcome per id, in order."""
+        ids = list(ids)
+        for vec_id in ids:
+            _check_id(vec_id)
+        cmds = ([b"SKEG.VGET", name.encode(), str(i).encode()] for i in ids)
+        return [
+            r if isinstance(r, ServerError) else _vector(r, dim)
+            for r in self.pipeline(cmds, max_commands=window)
+        ]
+
+    def search_many(
+        self,
+        name: str,
+        queries: Iterable[bytes | Iterable[float]],
+        *,
+        k: int = 10,
+        l_search: int = 0,
+        with_payload: bool = False,
+        filter: str | None = None,
+        window: int = 32,
+    ) -> list[list[Hit] | ServerError]:
+        """`vsearch` for each query, pipelined: one outcome per query, in order."""
+        cmds = [
+            _vsearch_parts(name, q, k, l_search, with_payload, filter) for q in queries
+        ]
+        return [
+            r if isinstance(r, ServerError) else _hits(r, with_payload)
+            for r in self.pipeline(cmds, max_commands=window)
+        ]
+
+    def _send(self, data: bytes, what: str) -> None:
+        if self._closed:
+            raise NotConnected("client is closed")
+        try:
+            self._sock.settimeout(self._timeout)
+            self._sock.sendall(data)
+        except OSError as e:
+            self.close()
+            raise OutcomeUnknown(
+                f"{what}: send failed, may have been applied: {e}"
+            ) from e
+
+    def _read_reply(self, what: str) -> object:
+        """One whole reply, within one deadline across every recv."""
+        deadline = None if self._timeout is None else time.monotonic() + self._timeout
+        while True:
+            try:
+                reply = self._decoder.decode_one()
+            except ProtocolError:
+                self.close()
+                raise
+            if reply is not INCOMPLETE:
+                return reply
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
                     self.close()
                     raise OutcomeUnknown(
                         f"{what}: no complete reply within {self._timeout}s"
-                    ) from None
-                except OSError as e:
-                    self.close()
-                    raise OutcomeUnknown(f"{what}: recv failed: {e}") from e
-                if not chunk:
-                    self.close()
-                    raise OutcomeUnknown(
-                        f"{what}: connection closed before the reply was complete"
                     )
-                self._decoder.feed(chunk)
+                self._sock.settimeout(left)
+            try:
+                chunk = self._sock.recv(65536)
+            except TimeoutError:
+                self.close()
+                raise OutcomeUnknown(
+                    f"{what}: no complete reply within {self._timeout}s"
+                ) from None
+            except OSError as e:
+                self.close()
+                raise OutcomeUnknown(f"{what}: recv failed: {e}") from e
+            if not chunk:
+                self.close()
+                raise OutcomeUnknown(
+                    f"{what}: connection closed before the reply was complete"
+                )
+            self._decoder.feed(chunk)
 
     @staticmethod
     def _encode(parts: list[bytes]) -> bytes:
@@ -623,6 +679,70 @@ class RespClient:
             body += p
             body += b"\r\n"
         return head + bytes(body)
+
+
+def _vector(reply: object, dim: int | None) -> bytes | None:
+    """A VGET reply: little-endian f32 bytes, or None for an absent id."""
+    if reply is None:
+        return None
+    if not isinstance(reply, (bytes, bytearray)):
+        raise ProtocolError(f"VGET reply not a bulk string: {reply!r}")
+    data = bytes(reply)
+    if not data:
+        raise ProtocolError("VGET returned an empty vector")
+    if len(data) % 4:
+        raise ProtocolError(f"VGET returned {len(data)} bytes, not a multiple of 4")
+    if dim is not None and len(data) != 4 * dim:
+        raise ProtocolError(
+            f"VGET returned {len(data) // 4} floats, index has dim {dim}"
+        )
+    return data
+
+
+def _vsearch_parts(
+    name: str,
+    query: bytes | Iterable[float],
+    k: int,
+    l_search: int,
+    with_payload: bool,
+    filter: str | None,
+) -> list[bytes]:
+    parts = [
+        b"SKEG.VSEARCH",
+        name.encode(),
+        str(k).encode(),
+        str(l_search).encode(),
+        _pack_vector(query),
+    ]
+    if with_payload:
+        parts.append(b"WITHPAYLOAD")
+    if filter is not None:
+        parts += [b"FILTER", filter.encode()]
+    return parts
+
+
+def _hits(reply: object, with_payload: bool) -> list[Hit]:
+    """A VSEARCH reply: flat [id, score, ...] pairs, or triples with payload."""
+    if not isinstance(reply, list):
+        raise ProtocolError(f"VSEARCH reply not an array: {reply!r}")
+    stride = 3 if with_payload else 2
+    if len(reply) % stride:
+        raise ProtocolError(
+            f"VSEARCH reply of {len(reply)} items, not a multiple of {stride}"
+        )
+    hits = []
+    for i in range(0, len(reply), stride):
+        payload = reply[i + 2] if with_payload else None
+        hits.append(
+            Hit(
+                id=int(_as_bytes(reply[i])),
+                score=float(_as_bytes(reply[i + 1])),
+                payload=bytes(payload)
+                if isinstance(payload, (bytes, bytearray))
+                else None,
+            )
+        )
+    return hits
 
 
 def _pack_vector(v: bytes | Iterable[float]) -> bytes:
