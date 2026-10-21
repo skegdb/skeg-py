@@ -118,3 +118,58 @@ def test_known(resp_server):
     r = suite.runpytest()
     r.assert_outcomes(passed=1, xfailed=1)
     assert r.ret == pytest.ExitCode.OK
+
+
+FAKE_SERVER = (
+    '\n\n@pytest.fixture(scope="session")\ndef server_manifest():\n    return None\n'
+    '\n\n@pytest.fixture(scope="session")\ndef resp_server(server_manifest):\n    return {"port": 1}\n'
+)
+
+
+def test_required_and_a_live_module_skipped_at_import_fails(
+    suite: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SKEG_REQUIRE_SERVER", "1")
+    suite.makeconftest((HERE / "conftest.py").read_text() + FAKE_SERVER)
+    suite.makepyfile(
+        test_a=LIVE,
+        test_b='import pytest\npytest.importorskip("no_such_module")\n'
+        + LIVE.replace("test_live", "test_live_b"),
+    )
+    r = suite.runpytest()
+    assert r.ret != pytest.ExitCode.OK
+    r.stdout.fnmatch_lines(["*test_b.py skipped at collection*"])
+
+
+def test_required_and_a_live_fixture_failing_under_xfail_fails(
+    suite: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SKEG_REQUIRE_SERVER", "1")
+    suite.makeconftest(
+        (HERE / "conftest.py").read_text()
+        + FAKE_SERVER
+        + '\n\n@pytest.fixture(scope="session")\ndef binary_server(server_manifest):\n    raise RuntimeError("crashed")\n'
+    )
+    suite.makepyfile(
+        test_a=LIVE
+        + """
+import pytest
+
+@pytest.mark.xfail(reason="known")
+def test_known(binary_server):
+    assert False
+"""
+    )
+    r = suite.runpytest()
+    assert r.ret == pytest.ExitCode.TESTS_FAILED
+
+
+def test_required_and_live_tests_deselected_fails(
+    suite: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SKEG_REQUIRE_SERVER", "1")
+    suite.makeconftest((HERE / "conftest.py").read_text() + FAKE_SERVER)
+    suite.makepyfile(test_a=LIVE + LIVE.replace("test_live", "test_live_2"))
+    r = suite.runpytest("-k", "not test_live_2")
+    assert r.ret == pytest.ExitCode.TESTS_FAILED
+    r.stdout.fnmatch_lines(["*1 live test deselected*"])
