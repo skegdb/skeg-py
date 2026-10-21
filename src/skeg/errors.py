@@ -56,3 +56,16 @@ class ServerError(SkegError):
         self.code = code
         self.message = message
         self.prefix = message.split(" ", 1)[0]
+
+
+class ConfigMismatch(SkegError):
+    """An existing index differs from the requested configuration."""
+
+    def __init__(self, index: str, field: str, expected: object, found: object) -> None:
+        super().__init__(
+            f"vindex {index!r} has {field} {found!r}, expected {expected!r}"
+        )
+        self.index = index
+        self.field = field
+        self.expected = expected
+        self.found = found

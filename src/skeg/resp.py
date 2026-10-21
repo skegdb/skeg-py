@@ -39,6 +39,7 @@ from types import TracebackType
 
 from ._resp_codec import INCOMPLETE, Decoder, ErrorReply, Limits, first_error
 from .binary import Hit
+from .index import Index
 from .types import IndexInfo, WriteResult
 from .errors import NotConnected, OutcomeUnknown, ProtocolError, ServerError
 
@@ -249,6 +250,10 @@ class RespClient:
         ).decode("utf-8")
 
     # ── vector ──────────────────────────────────────────────────────
+
+    def index(self, name: str) -> Index:
+        """A handle on index `name`: `info()` and `ensure(config)`."""
+        return Index(self, name)
 
     def vindex_create(
         self,
