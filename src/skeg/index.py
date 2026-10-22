@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .config import IndexConfig, Metric, check_index_name, check_supported
+from .config import IndexConfig, check_index_name, check_supported
 from .errors import ConfigMismatch, ServerError, SkegError
 from .types import IndexInfo
 
@@ -39,12 +39,10 @@ class Index:
         """
         info = self.info()
         if info is None:
-            if config.metric is not Metric.COSINE:
-                raise ValueError(
-                    f"metric {config.metric.value}: CREATE takes no metric, "
-                    "and an index created now scores cosine"
-                )
-            check_supported(config, self._client.skeg_capabilities())
+            caps = self._client.skeg_capabilities()
+            check_supported(config, caps)
+            # Sent only where announced: a 0.8 CREATE has no METRIC.
+            metric = config.metric.value if b"metrics" in caps else None
             try:
                 self._client.vindex_create(
                     self.name,
@@ -53,6 +51,7 @@ class Index:
                     backend=config.backend.value,
                     persistence=config.persistence.value,  # type: ignore[union-attr]
                     l=config.l,
+                    metric=metric,
                     if_not_exists=True,
                 )
             except ServerError:
