@@ -232,3 +232,22 @@ def test_an_uncertain_error_is_not_retried_on_a_live_connection() -> None:
 def test_only_the_exact_not_found_form_is_a_refusal(reply: bytes) -> None:
     c, _ = coll(reply)
     assert isinstance(c.add(1, VEC), Unknown)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b":-1\r\n",
+        b":2\r\n",
+        b"_\r\n",
+        b"#t\r\n",
+        b"#f\r\n",
+        b",1\r\n",
+        b"+1\r\n",
+        b"$1\r\n0\r\n",
+    ],
+)
+def test_a_delete_reply_other_than_integer_0_or_1_is_unknown(reply: bytes) -> None:
+    c, p = coll(reply, b":1\r\n")
+    assert isinstance(c.delete(1), Unknown)
+    assert [x[0] for x in p.sent()] == [b"SKEG.VDEL"]  # not retried
