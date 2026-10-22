@@ -132,3 +132,8 @@ class StaleDescriptor(SkegError):
 class NotSent(SkegError):
     """A batch item taken from the input but never sent: the batch stopped
     first. Nothing was applied for it."""
+
+
+class Unresolved(SkegError):
+    """A batch search the server answered whose hits were not all resolved
+    to keys: the batch stopped first. It says nothing about the hits."""
