@@ -101,3 +101,8 @@ class MappingCorrupt(SkegError):
 
 class IdSpaceExhausted(SkegError):
     """The collection's id counter is past 2**63 - 1. Ids never wrap."""
+
+
+class StaleSession(SkegError):
+    """A view bound to a session token, used after the connection's
+    identity moved (a login the server accepted). Nothing was sent."""

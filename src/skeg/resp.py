@@ -47,7 +47,21 @@ from .errors import (
     PipelineStopped,
     ProtocolError,
     ServerError,
+    StaleSession,
 )
+
+
+def _is_login(parts: list[bytes]) -> bool:
+    """HELLO with AUTH, SKEG.AUTH or AUTH: a command that may move identity."""
+    if not parts or not isinstance(parts[0], (bytes, bytearray)):
+        return False
+    name = bytes(parts[0]).upper()
+    if name in (b"AUTH", b"SKEG.AUTH"):
+        return True
+    return name == b"HELLO" and any(
+        isinstance(p, (bytes, bytearray)) and bytes(p).upper() == b"AUTH"
+        for p in parts[2:]
+    )
 
 
 class RespClient:
@@ -76,8 +90,9 @@ class RespClient:
         self._lock = threading.Lock()
         self._closed = False
         self.version = 2
-        #: Changes on every login the server accepts, and only then. A handle
-        #: that captured it can tell that the connection's identity moved.
+        #: Changes on every login the server accepts, and only then, before
+        #: the connection lock is released. `bound()` checks it under that
+        #: lock, so a bound command never goes out under a newer identity.
         self.session_token = 0
 
     @classmethod
@@ -136,8 +151,6 @@ class RespClient:
         if name is not None:
             parts += [b"SETNAME", name.encode()]
         reply = self._cmd(parts)
-        if auth is not None:
-            self.session_token += 1
         # Track the negotiated version so future calls know how to
         # interpret replies that differ between RESP2/3 (e.g. Map vs
         # flat-Array). The client behaves identically in this minimal
@@ -532,25 +545,42 @@ class RespClient:
 
     # ── transport ───────────────────────────────────────────────────
 
-    def _cmd(self, parts: list[bytes]) -> object:
+    def bound(self, token: int | None = None) -> Bound:
+        """A view of this client that sends only while the session token is
+        `token` (default: the current one), and raises `StaleSession`
+        otherwise. The check and the send share the connection lock."""
+        return Bound(self, self.session_token if token is None else token)
+
+    def _cmd(self, parts: list[bytes], expect: int | None = None) -> object:
         """Send one command, read its whole reply, raise its first error."""
-        reply = self._call(parts)
+        reply = self._call(parts, expect)
         err = first_error(reply)
         if err is not None:
             raise ServerError(err.message)
         return reply
 
-    def _call(self, parts: list[bytes]) -> object:
+    def _call(self, parts: list[bytes], expect: int | None = None) -> object:
         """Send one command and return its whole reply, errors as values."""
         what = parts[0].decode("ascii", "replace") if parts else "command"
         data = self._encode(parts)
         with self._lock:
+            self._check_token(expect)
             try:
                 self._send(data, what)
-                return self._read_reply(what)
+                reply = self._read_reply(what)
             except BaseException:
                 self.close()  # a reply may be left half read
                 raise
+            if _is_login(parts) and first_error(reply) is None:
+                self.session_token += 1
+            return reply
+
+    def _check_token(self, expect: int | None) -> None:
+        if expect is not None and expect != self.session_token:
+            raise StaleSession(
+                f"session token is {self.session_token}, this view holds {expect}: "
+                "the connection logged in as someone else since"
+            )
 
     def pipeline(
         self,
@@ -558,6 +588,7 @@ class RespClient:
         *,
         max_commands: int = 128,
         max_bytes: int = 4 * 1024 * 1024,
+        expect: int | None = None,
     ) -> list[object]:
         """Send commands in windows and return one outcome per command, in
         order: the reply, or a `ServerError` value for a refused command.
@@ -578,6 +609,7 @@ class RespClient:
         stop: Exception | None = None
         it = iter(commands)
         with self._lock:
+            self._check_token(expect)
             while True:
                 window: list[bytes] = []
                 size = 0
@@ -587,6 +619,11 @@ class RespClient:
                     pending = None
                 try:
                     for parts in it:
+                        if _is_login(parts):
+                            raise ValueError(
+                                "a login cannot go in a pipeline: the commands "
+                                "after it would run under the new identity"
+                            )
                         data = self._encode(parts)
                         if window and (
                             len(window) >= max_commands or size + len(data) > max_bytes
@@ -843,3 +880,30 @@ def _as_bytes(obj: object) -> bytes:
     if obj is None:
         return b""
     raise TypeError(f"cannot coerce {type(obj).__name__} to bytes")
+
+
+class Bound:
+    """A `RespClient` view whose every command carries the session token it
+    was made with. Same methods as the client; `close` is the client's."""
+
+    def __init__(self, client: RespClient, token: int) -> None:
+        self._client = client
+        self.token = token
+
+    def _cmd(self, parts: list[bytes], expect: int | None = None) -> object:
+        return self._client._cmd(parts, self.token)
+
+    def _call(self, parts: list[bytes], expect: int | None = None) -> object:
+        return self._client._call(parts, self.token)
+
+    def pipeline(self, commands: Iterable[list[bytes]], **kw: object) -> list[object]:
+        kw["expect"] = self.token
+        return self._client.pipeline(commands, **kw)  # type: ignore[arg-type]
+
+    def __getattr__(self, name: str) -> object:
+        # Client methods run with self as the view, so their _cmd and
+        # pipeline calls carry the token; plain attributes are the client's.
+        attr = getattr(RespClient, name, None)
+        if callable(attr) and not isinstance(attr, (staticmethod, classmethod)):
+            return attr.__get__(self)
+        return getattr(self._client, name)

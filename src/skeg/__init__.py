@@ -40,6 +40,7 @@ from .errors import (
     ProtocolError,
     ServerError,
     SkegError,
+    StaleSession,
 )
 from .index import Index
 from .resp import RespClient
@@ -129,6 +130,7 @@ __all__ = [
     "RespClient",
     "ServerError",
     "SkegError",
+    "StaleSession",
     "VectorBackend",
     "VectorKind",
     "VectorKindV2",
