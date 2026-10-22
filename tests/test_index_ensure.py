@@ -143,13 +143,62 @@ def test_an_unreported_metric_is_cosine() -> None:
 
 
 @pytest.mark.parametrize("metric", ["dot", "l2"])
-def test_a_metric_create_cannot_ask_for_is_refused_before_create(metric: str) -> None:
-    p = Peer(NOT_FOUND)
-    with pytest.raises(ValueError, match="cosine"):
+def test_a_metric_the_server_does_not_announce_is_refused_before_create(
+    metric: str,
+) -> None:
+    p = Peer(NOT_FOUND, CAPS)
+    with pytest.raises(ValueError, match="announces no metric"):
         p.client.index("docs").ensure(
             IndexConfig(dim=4, embedding_space="m", metric=metric)
         )
-    assert cmds(p) == [b"SKEG.VINDEX.INFO"]
+    assert cmds(p) == [b"SKEG.VINDEX.INFO", b"SKEG.CAPABILITIES"]
+
+
+# A future server: announces metrics, takes METRIC on CREATE, reports it.
+CAPS_METRICS = b"%1\r\n+metrics\r\n*2\r\n+cosine\r\n+dot\r\n"
+
+
+def test_an_announced_metric_is_sent_and_read_back() -> None:
+    p = Peer(NOT_FOUND, CAPS_METRICS, OK, info_with(b"metric", b"+dot\r\n"))
+    p.client.index("docs").ensure(IndexConfig(dim=4, embedding_space="m", metric="dot"))
+    create = p.sent()[2]
+    assert create[-3:] == [b"METRIC", b"dot", b"IFNOTEXISTS"]
+
+
+def test_cosine_is_sent_explicitly_once_metrics_are_announced() -> None:
+    p = Peer(NOT_FOUND, CAPS_METRICS, OK, info_with(b"metric", b"+cosine\r\n"))
+    p.client.index("docs").ensure(SAME)
+    assert p.sent()[2][-3:] == [b"METRIC", b"cosine", b"IFNOTEXISTS"]
+
+
+def test_cosine_on_a_server_without_metrics_sends_no_metric() -> None:
+    p = Peer(NOT_FOUND, CAPS, OK, INFO3)
+    p.client.index("docs").ensure(SAME)
+    assert b"METRIC" not in p.sent()[2]
+
+
+def test_an_announced_metric_the_server_does_not_offer_is_refused() -> None:
+    p = Peer(NOT_FOUND, CAPS_METRICS)
+    with pytest.raises(ValueError, match="l2 is not offered"):
+        p.client.index("docs").ensure(
+            IndexConfig(dim=4, embedding_space="m", metric="l2")
+        )
+    assert cmds(p) == [b"SKEG.VINDEX.INFO", b"SKEG.CAPABILITIES"]
+
+
+def test_an_effective_metric_other_than_requested_is_a_mismatch() -> None:
+    # Announced and sent, but the index reads back cosine (or none).
+    for info in (info_with(b"metric", b"+cosine\r\n"), INFO3):
+        p = Peer(NOT_FOUND, CAPS_METRICS, OK, info)
+        with pytest.raises(ConfigMismatch) as e:
+            p.client.index("docs").ensure(
+                IndexConfig(dim=4, embedding_space="m", metric="dot")
+            )
+        assert (e.value.field, e.value.expected, e.value.found) == (
+            "metric",
+            "dot",
+            "cosine",
+        )
 
 
 def test_a_concurrent_different_create_is_a_mismatch_not_ok() -> None:
