@@ -31,6 +31,9 @@ from .binary import BinaryClient, Hit, VectorBackend, VectorKind, VectorKindV2
 from .config import Backend, IndexConfig, Kind, Metric, Persistence
 from .errors import (
     ConfigMismatch,
+    IdSpaceExhausted,
+    MappingCorrupt,
+    MappingIncomplete,
     NotConnected,
     OutcomeUnknown,
     PipelineStopped,
@@ -111,9 +114,12 @@ __all__ = [
     "BinaryClient",
     "ConfigMismatch",
     "Hit",
+    "IdSpaceExhausted",
     "Index",
     "IndexConfig",
     "Kind",
+    "MappingCorrupt",
+    "MappingIncomplete",
     "Metric",
     "Persistence",
     "NotConnected",
