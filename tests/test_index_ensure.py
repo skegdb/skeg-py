@@ -130,9 +130,26 @@ def test_a_reported_metric_is_compared() -> None:
     ensure(info_with(b"metric", b"+dot\r\n"), dot)
 
 
-def test_an_unreported_metric_is_restated_from_cosine() -> None:
+def test_an_unreported_metric_is_cosine() -> None:
     dot = IndexConfig(dim=4, embedding_space="m", metric="dot")
-    ensure(INFO3, dot)
+    with pytest.raises(ConfigMismatch) as e:
+        ensure(INFO3, dot)
+    assert (e.value.field, e.value.expected, e.value.found) == (
+        "metric",
+        "dot",
+        "cosine",
+    )
+    ensure(INFO3, IndexConfig(dim=4, embedding_space="m", metric="cosine"))
+
+
+@pytest.mark.parametrize("metric", ["dot", "l2"])
+def test_a_metric_create_cannot_ask_for_is_refused_before_create(metric: str) -> None:
+    p = Peer(NOT_FOUND)
+    with pytest.raises(ValueError, match="cosine"):
+        p.client.index("docs").ensure(
+            IndexConfig(dim=4, embedding_space="m", metric=metric)
+        )
+    assert cmds(p) == [b"SKEG.VINDEX.INFO"]
 
 
 def test_a_concurrent_different_create_is_a_mismatch_not_ok() -> None:
@@ -226,6 +243,24 @@ def test_live_server_refusals_come_through(connect) -> None:  # type: ignore[no-
         c.index("py03_f32disk").ensure(
             IndexConfig(dim=6, embedding_space="m", kind="tq1")
         )
+
+
+def test_live_scores_are_cosine_not_dot_or_l2(connect) -> None:  # type: ignore[no-untyped-def]
+    # Same direction, norms 1 and 3: one cosine, two dot products, two L2
+    # distances. No function of the score gives back dot or L2.
+    c = connect()
+    _drop(c, "py03_norms")
+    c.index("py03_norms").ensure(
+        IndexConfig(dim=8, embedding_space="m", kind="f32", backend="flat")
+    )
+    unit = [1.0] + [0.0] * 7
+    c.vset("py03_norms", 1, unit)
+    c.vset("py03_norms", 3, [3.0] + [0.0] * 7)
+    hits = {h.id: h.score for h in c.vsearch("py03_norms", unit, k=2)}
+    assert set(hits) == {1, 3}
+    assert hits[1] == pytest.approx(hits[3])
+    assert hits[1] == pytest.approx(1.0, abs=1e-5)
+    _drop(c, "py03_norms")
 
 
 def test_live_concurrent_ensure(connect) -> None:  # type: ignore[no-untyped-def]

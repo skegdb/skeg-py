@@ -1,9 +1,7 @@
-"""IndexConfig validation and the metric aliases, offline."""
+"""IndexConfig validation, offline."""
 
 from __future__ import annotations
 
-import math
-import warnings
 from pathlib import Path
 
 import pytest
@@ -16,7 +14,6 @@ from skeg.config import (
     Metric,
     Persistence,
     check_index_name,
-    check_query,
     check_supported,
 )
 
@@ -177,56 +174,6 @@ def test_index_name_accepts(good: str) -> None:
 def test_index_name_rejects(bad: object) -> None:
     with pytest.raises((TypeError, ValueError)):
         check_index_name(bad)  # type: ignore[arg-type]
-
-
-# ── metric aliases ───────────────────────────────────────────────────
-
-
-def test_scores_from_cosine() -> None:
-    assert Metric.COSINE.from_cosine(0.5) == 0.5
-    assert Metric.DOT.from_cosine(0.5) == 0.5
-    assert Metric.L2.from_cosine(0.5) == pytest.approx(1.0)  # sqrt(2 - 2*0.5)
-    assert Metric.L2.from_cosine(1.0) == 0.0
-    assert Metric.L2.from_cosine(-1.0) == pytest.approx(2.0)
-
-
-def test_l2_never_goes_negative_from_rounding() -> None:
-    assert Metric.L2.from_cosine(1.0000001) == 0.0
-
-
-def test_l2_is_the_real_distance_on_unit_vectors() -> None:
-    a = [0.6, 0.8]
-    b = [1.0, 0.0]
-    cos = sum(x * y for x, y in zip(a, b))
-    assert Metric.L2.from_cosine(cos) == pytest.approx(math.dist(a, b))
-
-
-def test_ranking_is_the_same_under_every_metric() -> None:
-    cos = [0.9, 0.1, 0.5, -0.3]
-    order = sorted(range(4), key=lambda i: -cos[i])
-    for m in Metric:
-        s = [m.from_cosine(c) for c in cos]
-        best_first = sorted(range(4), key=lambda i: s[i], reverse=m.higher_is_better)
-        assert best_first == order, m
-
-
-def test_non_unit_query_warns_for_dot_and_l2() -> None:
-    for m in (Metric.DOT, Metric.L2):
-        with pytest.warns(UserWarning, match="unit"):
-            check_query(m, [3.0, 4.0])
-
-
-def test_unit_query_and_cosine_are_silent() -> None:
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        check_query(Metric.DOT, [0.6, 0.8])
-        check_query(Metric.COSINE, [3.0, 4.0])
-
-
-@pytest.mark.parametrize("bad", [[math.nan, 1.0], [math.inf, 0.0], [0.0, 0.0]])
-def test_query_must_be_finite_and_nonzero(bad: list[float]) -> None:
-    with pytest.raises(ValueError):
-        check_query(Metric.COSINE, bad)
 
 
 # ── packaging ────────────────────────────────────────────────────────

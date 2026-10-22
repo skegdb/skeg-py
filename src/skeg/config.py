@@ -8,10 +8,7 @@ server is not held to an older client's table.
 from __future__ import annotations
 
 import enum
-import math
 import re
-import warnings
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 
@@ -35,25 +32,15 @@ class Persistence(str, enum.Enum):
 
 
 class Metric(str, enum.Enum):
-    """The score a caller reads.
+    """The metric an index scores with.
 
-    skeg 0.8 scores cosine. Where the server reports no metric, DOT and L2
-    are the cosine score restated for unit vectors: the ranking is the
-    server's, only the number changes. Not maximum inner product search.
+    skeg 0.8 scores cosine only, and its INFO reports no metric: such an
+    index is cosine. Scores are returned as the server sends them.
     """
 
     COSINE = "cosine"
     DOT = "dot"
     L2 = "l2"
-
-    @property
-    def higher_is_better(self) -> bool:
-        return self is not Metric.L2
-
-    def from_cosine(self, cos: float) -> float:
-        if self is Metric.L2:
-            return math.sqrt(max(0.0, 2.0 - 2.0 * cos))
-        return cos
 
 
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,240}")
@@ -157,20 +144,3 @@ def check_supported(config: IndexConfig, caps: dict[bytes, object]) -> None:
         v, top = getattr(config, field), limits.get(key)
         if v is not None and isinstance(top, int) and v > top:
             raise ValueError(f"{field} {v} is over this server's max_{field} {top}")
-
-
-def check_query(metric: Metric, query: Iterable[float]) -> None:
-    """A query must be finite and non-zero. Under DOT or L2 restated from
-    cosine, a non-unit query warns: the number is not its true dot or L2."""
-    xs = list(query)
-    if not all(math.isfinite(x) for x in xs):
-        raise ValueError("query has a non-finite value")
-    norm = math.sqrt(sum(x * x for x in xs))
-    if norm == 0.0:
-        raise ValueError("query is the zero vector: cosine is undefined")
-    if metric is not Metric.COSINE and abs(norm - 1.0) > 1e-3:
-        warnings.warn(
-            f"query norm {norm:.4g} is not unit: {metric.value} is restated from cosine",
-            UserWarning,
-            stacklevel=2,
-        )
