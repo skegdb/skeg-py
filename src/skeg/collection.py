@@ -39,21 +39,27 @@ import struct
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from ._collection_keys import ID_MAX, Keys, check_ext
 from ._id_map import assign, lookup, resolve, run
 from ._open import Opened, open_collection
+from .binary import Hit
 from .config import IndexConfig
 from .errors import (
     IdSpaceExhausted,
     MappingCorrupt,
     MappingIncomplete,
     NotConnected,
+    NotSent,
+    OutcomeUnknown,
     ProtocolError,
     ServerError,
     StaleDescriptor,
+    StaleSession,
 )
-from .resp import Bound, RespClient
+from .resp import Bound, RespClient, _check_count, _check_id, _hits, _vector
+from .resp import _vsearch_parts
 
 
 @dataclass(frozen=True)
@@ -155,8 +161,10 @@ class Collection:
         polls: int = 100,
         interval: float = 0.05,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._view = view
+        self._clock = clock
         self.descriptor = opened.descriptor
         self.digest = opened.digest
         self.name = opened.descriptor.vindex
@@ -295,15 +303,378 @@ class Collection:
             self.name, raw, k=k, l_search=l_search,
             with_payload=with_payload, filter=filter,
         )  # fmt: skip
+        return self._matches(hits, k, self._view)
+
+    def _matches(self, hits: list[Hit], k: int, store: object) -> list[Match]:
         if len(hits) > k:
             raise ProtocolError(f"VSEARCH k={k} answered {len(hits)} hits")
         # ponytail: one round trip per hit; pipeline the GETs if k grows large
-        return [Match(self._key(h.id), h.id, h.score, h.payload) for h in hits]
+        return [Match(self._key(h.id, store), h.id, h.score, h.payload) for h in hits]
 
-    def _key(self, i: int) -> int | str:
+    def _key(self, i: int, store: object) -> int | str:
         if not self._strings:
             return i
         if not 1 <= i <= ID_MAX:
             raise MappingCorrupt(f"vector id {i} is outside the mapper's 1..2**63-1")
-        ext = run(resolve(self._keys, i), self._view, **self._run)  # type: ignore[arg-type]
+        ext = run(resolve(self._keys, i), store, **self._run)  # type: ignore[arg-type]
         return ext.decode("utf-8")  # type: ignore[attr-defined]
+
+    # ── batches ──────────────────────────────────────────────────────
+
+    def add_many(
+        self,
+        items: Iterable[tuple[int | str, bytes | Iterable[float]]],
+        *,
+        window: int = 128,
+        max_bytes: int = 4 * 1024 * 1024,
+        deadline: float | None = None,
+    ) -> Batch:
+        """`add` for each `(key, vector)`, VSETs pipelined a window at a
+        time; one outcome per item taken, in input order (see `Batch`).
+
+        Not atomic, never retried. An invalid item is `Refused` at stage
+        "input" and the batch goes on; it stops on a lost reply, a login,
+        a closed connection, the deadline (seconds, for the whole batch) or
+        an input that raises. Items taken but not sent are `Refused`
+        "not sent"."""
+        late = self._late(deadline)
+        top = b"%d" % (2**64 - 1)
+        cap = _cap(window, max_bytes, [b"SKEG.VSET", self.name.encode(), top,
+                                       bytes(4 * self.dim)])  # fmt: skip
+
+        def prep(item: Any) -> tuple[bool, Any]:
+            try:
+                key, vector = item
+                ext = self._ext(key) if self._strings else None
+                if ext is None:
+                    _check_id(key)
+                raw = self._vector(vector)
+            except (TypeError, ValueError) as e:
+                return True, Refused(f"invalid item: {e}", stage="input")
+            if ext is None:
+                return False, (key, raw)
+            t = _Timed(self._view, late)
+            try:
+                i = run(assign(self._keys, ext, polls=self._polls), t, **self._run)
+            except _Late:
+                raise _Stop(
+                    Refused("deadline: the mapping did not complete", stage="mapping"),
+                    "deadline",
+                ) from None
+            except OutcomeUnknown as e:
+                raise _Stop(Unknown(str(e), stage="mapping"), f"reply lost: {e}") from e
+            except (StaleSession, NotConnected) as e:
+                if t.writes:  # the election or more went out
+                    raise _Stop(Unknown(str(e), stage="mapping"), _why(e)) from e
+                raise _Stop(Refused(f"not sent: {e}", stage="mapping"), _why(e)) from e
+            except (
+                ServerError,
+                ProtocolError,
+                MappingCorrupt,
+                MappingIncomplete,
+                IdSpaceExhausted,
+            ) as e:
+                return True, _mapping_outcome(e)
+            return False, (i, raw)
+
+        def done(s: tuple[int, bytes], r: object) -> Outcome:
+            if isinstance(r, ServerError):
+                return _outcome("SKEG.VSET", r, s[0])
+            if type(r) is bytes and r == b"OK":
+                return Written(id=s[0])
+            return Unknown(f"VSET answered {r!r}, not OK", id=s[0])
+
+        return self._drive(
+            items, cap, late, prep,
+            cmd=lambda s: [b"SKEG.VSET", self.name.encode(), str(s[0]).encode(), s[1]],
+            done=done,
+            unsent=lambda s, why: Refused(f"not sent: {why}", id=s[0]),
+            lost=lambda s, e: Unknown(str(e), id=s[0]),
+        )  # fmt: skip
+
+    def get_many(
+        self,
+        keys: Iterable[int | str],
+        *,
+        window: int = 128,
+        max_bytes: int = 4 * 1024 * 1024,
+        deadline: float | None = None,
+    ) -> Batch:
+        """`get` for each key, VGETs pipelined; one result per key: the
+        vector, None, or the error of that key (`StaleDescriptor` for a
+        vector of another dim, `NotSent` after a stop)."""
+        late = self._late(deadline)
+        top = b"%d" % (2**64 - 1)
+        cap = _cap(window, max_bytes, [b"SKEG.VGET", self.name.encode(), top])
+
+        def prep(key: Any) -> tuple[bool, Any]:
+            try:
+                ext = self._ext(key) if self._strings else None
+                if ext is None:
+                    _check_id(key)
+            except (TypeError, ValueError) as e:
+                return True, e
+            if ext is None:
+                return False, key
+            try:
+                i = run(lookup(self._keys, ext), _Timed(self._view, late), **self._run)
+            except Exception as e:  # noqa: BLE001 - classified by _read_stop
+                _read_stop(e)
+                return True, e
+            return (True, None) if i is None else (False, i)
+
+        def done(i: int, r: object) -> object:
+            if isinstance(r, ServerError):
+                return r
+            try:
+                raw = _vector(r, None)
+            except ProtocolError as e:
+                return e
+            if raw is not None and len(raw) != 4 * self.dim:
+                return StaleDescriptor(
+                    f"collection {self.name!r}: id {i} has dim {len(raw) // 4}, "
+                    f"the descriptor says {self.dim}"
+                )
+            return raw
+
+        return self._drive(
+            keys, cap, late, prep,
+            cmd=lambda i: [b"SKEG.VGET", self.name.encode(), str(i).encode()],
+            done=done,
+            unsent=lambda i, why: NotSent(why),
+            lost=lambda i, e: e,
+        )  # fmt: skip
+
+    def search_many(
+        self,
+        queries: Iterable[bytes | Iterable[float]],
+        k: int = 10,
+        *,
+        l_search: int = 0,
+        with_payload: bool = False,
+        filter: str | None = None,
+        window: int = 32,
+        max_bytes: int = 4 * 1024 * 1024,
+        deadline: float | None = None,
+    ) -> Batch:
+        """`search` for each query, pipelined; one result per query: its
+        list of `Match`, or the error of that query. A query whose hits
+        cannot all be resolved carries the error, never a shorter list."""
+        if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+            raise ValueError(f"k must be an int of at least 1, got {k!r}")
+        late = self._late(deadline)
+
+        def cmd(raw: bytes) -> list[bytes]:
+            return _vsearch_parts(self.name, raw, k, l_search, with_payload, filter)
+
+        cap = _cap(window, max_bytes, cmd(bytes(4 * self.dim)))
+
+        def prep(q: Any) -> tuple[bool, Any]:
+            try:
+                return False, self._vector(q)
+            except (TypeError, ValueError) as e:
+                return True, e
+
+        def done(raw: bytes, r: object) -> object:
+            if isinstance(r, ServerError):
+                return r
+            try:
+                return self._matches(
+                    _hits(r, with_payload), k, _Timed(self._view, late)
+                )
+            except Exception as e:  # noqa: BLE001 - classified by _read_stop
+                _read_stop(e)
+                return e
+
+        return self._drive(
+            queries, cap, late, prep, cmd=cmd, done=done,
+            unsent=lambda raw, why: NotSent(why),
+            lost=lambda raw, e: e,
+        )  # fmt: skip
+
+    def _late(self, deadline: float | None) -> Callable[[], bool]:
+        if deadline is None:
+            return lambda: False
+        if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+            raise TypeError(f"deadline must be seconds, not {type(deadline).__name__}")
+        if not deadline > 0:
+            raise ValueError(f"deadline must be positive, got {deadline}")
+        end = self._clock() + deadline
+        return lambda: self._clock() >= end
+
+    def _drive(
+        self,
+        items: Iterable[Any],
+        cap: int,
+        late: Callable[[], bool],
+        prep: Callable[[Any], tuple[bool, Any]],
+        *,
+        cmd: Callable[[Any], list[bytes]],
+        done: Callable[[Any, object], object],
+        unsent: Callable[[Any, str], object],
+        lost: Callable[[Any, OutcomeUnknown], object],
+    ) -> Batch:
+        """The batch state machine (tests/batch_model.py): take items into
+        a window, send it as one pipeline call, fill each position."""
+        out: list[object] = []
+        it = iter(items)
+        while True:
+            win: list[tuple[int, Any]] = []
+            stop: str | None = None
+            at: int | None = None
+            ended = raised = False
+            while len(win) < cap:
+                if late():
+                    stop = "deadline"
+                    break
+                try:
+                    item = next(it)
+                except StopIteration:
+                    ended = True
+                    break
+                except Exception as e:  # noqa: BLE001 - the caller's input
+                    stop, raised = f"input: raised {e!r}", True
+                    break
+                pos = len(out)
+                out.append(None)
+                try:
+                    finished, val = prep(item)
+                except _Stop as s:
+                    out[pos], stop, at = s.result, s.reason, pos
+                    break
+                if finished:
+                    out[pos] = val
+                else:
+                    win.append((pos, val))
+            send = bool(win) and (stop is None or raised)
+            if send and late():
+                send, stop = False, stop or "deadline"
+            if send:
+                stop, at = self._send(win, out, cmd, done, unsent, lost, stop)
+            elif win:
+                for pos, s in win:
+                    out[pos] = unsent(s, stop)  # type: ignore[arg-type]
+                at = win[0][0]
+            if stop is not None:
+                return Batch(out, stop, len(out) if at is None else at)
+            if ended:
+                return Batch(out)
+
+    def _send(
+        self,
+        win: list[tuple[int, Any]],
+        out: list[object],
+        cmd: Callable[[Any], list[bytes]],
+        done: Callable[[Any, object], object],
+        unsent: Callable[[Any, str], object],
+        lost: Callable[[Any, OutcomeUnknown], object],
+        stop: str | None,
+    ) -> tuple[str | None, int | None]:
+        """One window, one pipeline call: the session token is checked
+        under the lock before anything goes out."""
+        cmds = [cmd(s) for _, s in win]
+        gone: OutcomeUnknown | None = None
+        try:
+            replies = self._view.pipeline(
+                cmds, max_commands=len(cmds), max_bytes=sum(map(_size, cmds))
+            )
+        except OutcomeUnknown as e:
+            replies, gone = list(e.completed), e
+        except (StaleSession, NotConnected) as e:
+            for pos, s in win:
+                out[pos] = unsent(s, f"{_why(e)}")
+            return _why(e), win[0][0]
+        for j, ((pos, s), r) in enumerate(zip(win, replies)):
+            try:
+                out[pos] = done(s, r)
+            except _Stop as st:
+                out[pos] = st.result
+                for p2, s2 in win[j + 1 : len(replies)]:
+                    out[p2] = unsent(s2, st.reason)
+                for p2, s2 in win[len(replies) :]:
+                    out[p2] = lost(s2, gone) if gone else unsent(s2, st.reason)
+                return st.reason, pos
+        if gone is not None:
+            for pos, s in win[len(replies) :]:
+                out[pos] = lost(s, gone)
+            return f"reply lost: {gone}", win[len(replies)][0]
+        return stop, None
+
+
+@dataclass(frozen=True)
+class Batch:
+    """One result per item taken from the input, in input order.
+
+    `stopped` says why the batch ended before its input did. `stopped_at`
+    is the first position without a completed result: from it up to
+    `len(results)` items are uncertain or not sent, and the input past
+    `len(results)` was not read."""
+
+    results: list[Any]
+    stopped: str | None = None
+    stopped_at: int | None = None
+
+
+class _Late(Exception):
+    pass
+
+
+class _Stop(Exception):
+    """Stops a batch: `result` for the item at hand, `reason` for the batch."""
+
+    def __init__(self, result: object, reason: str) -> None:
+        self.result, self.reason = result, reason
+
+
+class _Timed:
+    """The store the mapper sees in a batch. Each read checks the deadline
+    first, so polling cannot outlive it; completed writes are counted to
+    tell a stop before any effect from one after."""
+
+    def __init__(self, view: Any, late: Callable[[], bool]) -> None:
+        self._view, self._late, self.writes = view, late, 0
+
+    def get(self, key: bytes) -> bytes | None:
+        if self._late():
+            raise _Late
+        return self._view.get(key)  # type: ignore[no-any-return]
+
+    def incr(self, key: bytes) -> int:
+        n = self._view.incr(key)
+        self.writes += 1
+        return n  # type: ignore[no-any-return]
+
+    def set(self, key: bytes, value: bytes) -> None:
+        self._view.set(key, value)
+        self.writes += 1
+
+
+def _why(e: Exception) -> str:
+    if isinstance(e, StaleSession):
+        return f"identity: {e}"
+    return f"connection: {e}"
+
+
+def _read_stop(e: Exception) -> None:
+    """For reads: a lost reply, a login, a closed connection or the
+    deadline stop the batch; any other error stays with its item."""
+    if isinstance(e, _Late):
+        raise _Stop(NotSent("deadline"), "deadline") from None
+    if isinstance(e, OutcomeUnknown):
+        raise _Stop(e, f"reply lost: {e}") from e
+    if isinstance(e, (StaleSession, NotConnected)):
+        raise _Stop(NotSent(_why(e)), _why(e)) from e
+    if not isinstance(e, (ServerError, ProtocolError, MappingCorrupt)):
+        raise e
+
+
+def _size(parts: list[bytes]) -> int:
+    return len(RespClient._encode(parts))
+
+
+def _cap(window: int, max_bytes: int, largest: list[bytes]) -> int:
+    """Items per window: at most `window`, and at most `max_bytes` of the
+    largest command (at least one)."""
+    _check_count("window", window)
+    _check_count("max_bytes", max_bytes)
+    return max(1, min(window, max_bytes // _size(largest)))

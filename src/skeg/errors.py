@@ -127,3 +127,8 @@ class IncompleteCollection(SkegError):
 class StaleDescriptor(SkegError):
     """The descriptor no longer describes the live index (another
     incarnation, or another configuration). Nothing is overwritten."""
+
+
+class NotSent(SkegError):
+    """A batch item taken from the input but never sent: the batch stopped
+    first. Nothing was applied for it."""

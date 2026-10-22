@@ -37,6 +37,7 @@ from .errors import (
     MappingCorrupt,
     MappingIncomplete,
     NotConnected,
+    NotSent,
     OutcomeUnknown,
     PipelineStopped,
     ProtocolError,
@@ -46,7 +47,7 @@ from .errors import (
     StaleSession,
     UnmanagedIndex,
 )
-from .collection import Collection, Match, Refused, Unknown, Written
+from .collection import Batch, Collection, Match, Refused, Unknown, Written
 from .index import Index
 from .resp import RespClient
 
@@ -117,6 +118,7 @@ def client(
 
 __all__ = [
     "Backend",
+    "Batch",
     "BinaryClient",
     "Collection",
     "ConfigMismatch",
@@ -133,6 +135,7 @@ __all__ = [
     "Metric",
     "Persistence",
     "NotConnected",
+    "NotSent",
     "OutcomeUnknown",
     "PipelineStopped",
     "Refused",
