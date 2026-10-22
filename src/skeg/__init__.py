@@ -46,6 +46,7 @@ from .errors import (
     StaleSession,
     UnmanagedIndex,
 )
+from .collection import Collection, Refused, Unknown, Written
 from .index import Index
 from .resp import RespClient
 
@@ -117,6 +118,7 @@ def client(
 __all__ = [
     "Backend",
     "BinaryClient",
+    "Collection",
     "ConfigMismatch",
     "DescriptorCorrupt",
     "Hit",
@@ -132,13 +134,16 @@ __all__ = [
     "NotConnected",
     "OutcomeUnknown",
     "PipelineStopped",
+    "Refused",
     "ProtocolError",
     "RespClient",
     "ServerError",
     "SkegError",
     "StaleDescriptor",
     "StaleSession",
+    "Unknown",
     "UnmanagedIndex",
+    "Written",
     "VectorBackend",
     "VectorKind",
     "VectorKindV2",
