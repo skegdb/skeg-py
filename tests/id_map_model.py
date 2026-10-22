@@ -79,11 +79,13 @@ def _step(
             else replace(w, step="poll", polls_left=polls)
         )
     elif w.step == "count":
-        s = replace(s, counter=s.counter + 1)  # applied even past the end
-        if s.counter > max_id:
-            w = replace(w, step="done", outcome=("exhausted", 0))
-        else:
-            w = replace(w, step="rev", id=s.counter, wrote=True)
+        if s.counter >= max_id:
+            # The server's INCR refuses past its i64 limit, which is max_id,
+            # and applies nothing; a lost reply to that refusal is an error.
+            out = ("exhausted", 0) if fault is None else ("error", 0)
+            return s, replace(w, step="done", outcome=out)
+        s = replace(s, counter=s.counter + 1)
+        w = replace(w, step="rev", id=s.counter, wrote=True)
     elif w.step == "rev":
         s = s.put("reverse", w.id, w.ext)
         w = replace(w, step="fwd")
@@ -97,11 +99,12 @@ def _step(
 
 def check(s: Store, ws: tuple[Writer, ...], max_id: int) -> None:
     fwd, rev = dict(s.forward), dict(s.reverse)
+    assert s.counter <= max_id, s  # the counter never passes the last id
     # forward records are injective, and each is backed by its reverse
     assert len(set(fwd.values())) == len(fwd), s
     for e, i in fwd.items():
         assert rev.get(i) == e, s
-        assert 1 <= i <= min(s.counter, max_id), s  # never past the end
+        assert 1 <= i <= s.counter, s
     for w in ws:
         # an id returned is the published one
         if w.outcome and w.outcome[0] == "ok":
