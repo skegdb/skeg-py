@@ -1,0 +1,132 @@
+"""String ids to vector ids: the mapper as a state machine, without I/O.
+
+Each machine is a generator that yields the store operation it needs
+(`Get`, `Incr`, `Set`) and receives its reply; `run` drives one against a
+store with `get`/`incr`/`set` (a `RespClient`). Tests step two machines by
+hand to interleave them.
+
+`assign(ext)`, one row per step:
+
+| step | op                     | reply             | next                         |
+|------|------------------------|-------------------|------------------------------|
+| 1    | GET forward(ext)       | record            | done: its id (ext compared)  |
+|      |                        | none              | 2                            |
+| 2    | INCR election(ext)     | 1                 | 3: this caller won           |
+|      |                        | n > 1             | 5: someone else won          |
+| 3    | INCR counter           | 1..2**63-1        | 4 (the id, never reused)     |
+| 4    | SET reverse(id)        |                   | then SET forward(ext): done  |
+| 5    | GET forward(ext), wait | record            | done: its id                 |
+|      |                        | none, polls left  | 5                            |
+|      |                        | none, no polls    | MappingIncomplete            |
+
+A failed op ends the machine with its error. Election and counter are
+spent, so a retry is a loser: it waits for the forward record, and without
+it reports the mapping incomplete. Only the election winner writes.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Generator
+from dataclasses import dataclass
+from typing import Protocol
+
+from ._collection_keys import ID_MAX, Keys, decode_forward, decode_reverse
+from ._collection_keys import encode_forward, encode_reverse
+from .errors import IdSpaceExhausted, MappingCorrupt, MappingIncomplete
+
+
+@dataclass(frozen=True)
+class Get:
+    key: bytes
+    wait: bool = False  # the runner sleeps first
+
+
+@dataclass(frozen=True)
+class Incr:
+    key: bytes
+
+
+@dataclass(frozen=True)
+class Set:
+    key: bytes
+    value: bytes
+
+
+Op = Get | Incr | Set
+Machine = Generator[Op, object, object]
+
+
+class Store(Protocol):
+    def get(self, key: bytes) -> bytes | None: ...
+    def set(self, key: bytes, value: bytes) -> None: ...
+    def incr(self, key: bytes) -> int: ...
+
+
+def _count(n: object, what: str) -> int:
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise MappingCorrupt(f"{what} replied {n!r}, not a count from 1")
+    return n
+
+
+def assign(keys: Keys, ext: bytes, *, polls: int) -> Machine:
+    """The id of `ext`, elected and written if new. `polls` bounds the wait
+    of a loser for the winner's forward record."""
+    raw = yield Get(keys.forward(ext))
+    if raw is not None:
+        return decode_forward(raw, ext)  # type: ignore[arg-type]
+    if _count((yield Incr(keys.election(ext))), "election") == 1:
+        i = _count((yield Incr(keys.counter)), "counter")
+        if i > ID_MAX:
+            raise IdSpaceExhausted(f"id counter at {i}, past 2**63-1")
+        yield Set(keys.reverse(i), encode_reverse(ext))
+        yield Set(keys.forward(ext), encode_forward(i, ext))
+        return i
+    for n in range(polls + 1):
+        raw = yield Get(keys.forward(ext), wait=n > 0)
+        if raw is not None:
+            return decode_forward(raw, ext)  # type: ignore[arg-type]
+    raise MappingIncomplete(
+        f"external id {ext!r}: elected, but no mapping appeared; "
+        f"its writer failed between {keys.election(ext)!r} and {keys.forward(ext)!r}"
+    )
+
+
+def lookup(keys: Keys, ext: bytes) -> Machine:
+    """The id of `ext`, or None when it has no mapping."""
+    raw = yield Get(keys.forward(ext))
+    return None if raw is None else decode_forward(raw, ext)  # type: ignore[arg-type]
+
+
+def resolve(keys: Keys, i: int) -> Machine:
+    """The external id of vector id `i`. The reverse is written before the
+    forward record and the vector, so a hit without one is corruption."""
+    raw = yield Get(keys.reverse(i))
+    if raw is None:
+        raise MappingCorrupt(f"vector id {i} has no reverse record")
+    return decode_reverse(raw)  # type: ignore[arg-type]
+
+
+def run(
+    machine: Machine,
+    store: Store,
+    *,
+    interval: float = 0.05,
+    sleep: Callable[[float], None] = time.sleep,
+) -> object:
+    reply: object = None
+    op = next(machine)
+    while True:
+        if isinstance(op, Get):
+            if op.wait:
+                sleep(interval)
+            reply = store.get(op.key)
+        elif isinstance(op, Incr):
+            reply = store.incr(op.key)
+        else:
+            store.set(op.key, op.value)
+            reply = None
+        try:
+            op = machine.send(reply)
+        except StopIteration as e:
+            return e.value

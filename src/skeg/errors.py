@@ -84,3 +84,20 @@ class PipelineStopped(SkegError):
         super().__init__(message)
         self.completed = completed
         self.stopped_at = stopped_at
+
+
+class MappingIncomplete(SkegError):
+    """An external id's election was won, but its mapping never appeared.
+
+    The winner failed or died between the election and the forward record.
+    Nobody else takes the id over: what the winner wrote may already be in
+    use. Repairing it is an explicit operator step.
+    """
+
+
+class MappingCorrupt(SkegError):
+    """A mapping record or counter is not what this protocol writes."""
+
+
+class IdSpaceExhausted(SkegError):
+    """The collection's id counter is past 2**63 - 1. Ids never wrap."""
