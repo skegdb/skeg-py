@@ -11,24 +11,56 @@ import pytest
 
 from id_map_model import Store as ModelStore
 from id_map_model import Trace, explore
-from skeg._collection_keys import Keys, decode_forward, decode_reverse
+from skeg._collection_keys import (
+    ID_MAX,
+    Keys,
+    decode_forward,
+    decode_reverse,
+    encode_forward,
+    encode_reverse,
+)
 from skeg._id_map import Get, Incr, assign
-from skeg.errors import MappingIncomplete, OutcomeUnknown, ServerError
+from skeg.errors import (
+    IdSpaceExhausted,
+    MappingIncomplete,
+    OutcomeUnknown,
+    ServerError,
+)
 
 K = Keys("docs", "inc-1")
 POLLS = 1
 
-# (writers' exts, faults at most). Three writers explode with faults
-# (443k traces at one fault), so they run fault-free.
+# The counter one short of the end, with "p" published as id 1 before.
+NEAR_END = ModelStore(
+    election=(("p", 1),), counter=ID_MAX - 1, forward=(("p", 1),), reverse=((1, "p"),)
+)
+
+# name: (writers' exts, faults at most, start). Three writers explode with
+# faults (443k traces at one fault), so they run fault-free.
 CASES = {
-    "same ext, 2 writers": (["x", "x"], 2),
-    "two exts": (["x", "y"], 2),
-    "same ext, 3 writers": (["x", "x", "x"], 0),
+    "same ext, 2 writers": (["x", "x"], 2, ModelStore()),
+    "two exts": (["x", "y"], 2, ModelStore()),
+    "same ext, 3 writers": (["x", "x", "x"], 0, ModelStore()),
+    "near the end, two exts": (["x", "y"], 2, NEAR_END),
+    "near the end, a published ext reads": (["x", "y", "p"], 1, NEAR_END),
 }
 
 
-def replay(exts: list[str], trace: Trace) -> tuple[list[object], dict[bytes, bytes]]:
-    data: dict[bytes, bytes] = {}
+def seed(s: ModelStore) -> dict[bytes, bytes]:
+    data = {K.election(e.encode()): str(n).encode() for e, n in s.election}
+    if s.counter:
+        data[K.counter] = str(s.counter).encode()
+    data.update(
+        {K.forward(e.encode()): encode_forward(i, e.encode()) for e, i in s.forward}
+    )
+    data.update({K.reverse(i): encode_reverse(e.encode()) for i, e in s.reverse})
+    return data
+
+
+def replay(
+    exts: list[str], trace: Trace, start: ModelStore
+) -> tuple[list[object], dict[bytes, bytes]]:
+    data = seed(start)
     machines = [assign(K, e.encode(), polls=POLLS) for e in exts]
     pending = [next(m) for m in machines]
     outcomes: list[object] = [None] * len(exts)
@@ -52,6 +84,8 @@ def replay(exts: list[str], trace: Trace) -> tuple[list[object], dict[bytes, byt
             outcomes[i] = ("ok", e.value)
         except MappingIncomplete:
             outcomes[i] = ("incomplete", 0)
+        except IdSpaceExhausted:
+            outcomes[i] = ("exhausted", 0)
         except (ServerError, OutcomeUnknown):
             outcomes[i] = ("error", 0)
     return outcomes, data
@@ -81,15 +115,22 @@ def real_store(data: dict[bytes, bytes]) -> dict[bytes, object]:
 
 @pytest.mark.parametrize("name", CASES)
 def test_every_model_trace_replays_the_same(name: str) -> None:
-    exts, faults = CASES[name]
+    exts, faults, start = CASES[name]
     n = 0
-    for trace in explore(exts, polls=POLLS, max_faults=faults):
-        outcomes, data = replay(exts, trace)
+    for trace in explore(exts, polls=POLLS, max_faults=faults, start=start):
+        outcomes, data = replay(exts, trace, start)
         assert outcomes == trace.outcomes, trace.choices
         assert real_store(data) == model_store(trace.store), trace.choices
-        if not any(f for _, f in trace.choices):
+        if not any(f for _, f in trace.choices) and start == ModelStore():
             # without faults every ext ends mapped, whoever polled out
             assert {e for e, _ in trace.store.forward} == set(exts)
+        if start == NEAR_END:
+            # the published mapping stays, and only one id is left to give
+            assert ("p", 1) in trace.store.forward
+            assert {i for _, i in trace.store.forward} <= {1, ID_MAX}
+            for e, o in zip(exts, trace.outcomes):
+                if e == "p":
+                    assert o == ("ok", 1)
         n += 1
     assert n > 100, n  # the exploration ran
 
@@ -102,3 +143,31 @@ def test_the_model_reaches_every_outcome() -> None:
         if o
     }
     assert seen == {"ok", "incomplete", "error"}
+
+
+def test_near_the_end_one_ext_gets_the_last_id_and_the_other_is_exhausted() -> None:
+    outcomes = {
+        tuple(t.outcomes)
+        for t in explore(["x", "y"], polls=POLLS, max_faults=0, start=NEAR_END)
+    }
+    assert outcomes == {
+        (("ok", ID_MAX), ("exhausted", 0)),
+        (("exhausted", 0), ("ok", ID_MAX)),
+    }
+
+
+def test_a_lost_reply_on_the_last_increment_does_not_restart_the_counter() -> None:
+    # x's counter INCR applies and its reply is lost; y then finds no id left.
+    lost = [
+        t
+        for t in explore(["x", "y"], polls=POLLS, max_faults=1, start=NEAR_END)
+        if t.outcomes == [("error", 0), ("exhausted", 0)]
+        and t.store.counter == ID_MAX + 1
+        and t.store.forward == NEAR_END.forward  # x stopped at the counter
+    ]
+    assert lost
+    for t in lost:
+        outcomes, data = replay(["x", "y"], t, NEAR_END)
+        assert outcomes == t.outcomes
+        assert int(data[K.counter]) == ID_MAX + 1
+        assert K.forward(b"x") not in data and K.forward(b"y") not in data
