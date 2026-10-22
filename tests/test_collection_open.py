@@ -43,7 +43,7 @@ def test_a_fresh_name_is_elected_created_read_back_and_published() -> None:
     s = FakeServer()
     o = open_(s)
     assert [op for op, _ in s.ops] == [
-        "get", "get", "info", "incr", "caps", "create", "info", "set",
+        "get", "get", "info", "caps", "incr", "create", "info", "set",
     ]  # fmt: skip
     raw = s.data[K.descriptor]
     assert decode(raw) == o.descriptor
@@ -178,7 +178,7 @@ def step_both(s: FakeServer, a_cfg, b_cfg):  # type: ignore[no-untyped-def]
     a = open_collection("docs", a_cfg, "string", polls=2)
     b = open_collection("docs", b_cfg, "string", polls=2)
     op_a, op_b = next(a), next(b)
-    for _ in range(4):  # a: get desc, get init, info, incr init
+    for _ in range(5):  # a: get desc, get init, info, caps, incr init
         op_a = a.send(op_a.do(s))
     for _ in range(3):  # b: get desc, get init (taken), first poll
         op_b = b.send(op_b.do(s))
@@ -220,13 +220,13 @@ def test_every_open_op_goes_through_the_bound_view() -> None:
     not_found = b"-ERR vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"
     caps = b"%1\r\n+kinds\r\n*1\r\n+tq2\r\n"
     p = Peer(
-        b"_\r\n", b"_\r\n", not_found, b":1\r\n", caps, b"+OK\r\n", INFO3, b"+OK\r\n"
+        b"_\r\n", b"_\r\n", not_found, caps, b":1\r\n", b"+OK\r\n", INFO3, b"+OK\r\n"
     )
     v = p.client.bound()
     o = run(open_collection("docs", cfg(), "string", polls=1), v)
     assert o.descriptor.incarnation == "18e089aa2eb260288d62f7294c394b6d"
     assert [c[0] for c in p.sent()] == [
-        b"GET", b"GET", b"SKEG.VINDEX.INFO", b"INCR", b"SKEG.CAPABILITIES",
+        b"GET", b"GET", b"SKEG.VINDEX.INFO", b"SKEG.CAPABILITIES", b"INCR",
         b"SKEG.VINDEX.CREATE", b"SKEG.VINDEX.INFO", b"SET",
     ]  # fmt: skip
 
@@ -345,3 +345,57 @@ def test_live_two_processes_one_initialiser(resp_server: dict, dims: list[int]) 
     finally:
         cleanup(c, name)
         c.close()
+
+
+# ── the descriptor is bound to the name opened ───────────────────────
+
+
+@pytest.mark.parametrize("field", ["collection", "vindex"])
+def test_a_descriptor_naming_another_target_is_refused(field: str) -> None:
+    from dataclasses import replace
+
+    from skeg._descriptor import encode
+
+    s = FakeServer()
+    o = open_(s)
+    s.data[K.descriptor] = encode(replace(o.descriptor, **{field: "other"}))
+    before = dict(s.data)
+    s.ops.clear()
+    with pytest.raises(StaleDescriptor, match=field):
+        open_(s)
+    assert s.data == before and writes(s) == []
+
+
+# ── what can be refused locally is refused before the election ───────
+
+
+def test_an_unsupported_request_spends_nothing_and_a_valid_open_follows() -> None:
+    s = FakeServer(caps={b"kinds": [b"tq2"]})
+    with pytest.raises(ValueError, match="int8"):
+        open_(s, cfg(kind="int8"))
+    assert writes(s) == [] and s.data == {}
+    assert open_(s).descriptor.kind == "tq2"
+
+
+def test_an_unannounced_metric_spends_nothing() -> None:
+    s = FakeServer()
+    with pytest.raises(ValueError, match="announces no metric"):
+        open_(s, cfg(metric="dot"))
+    assert writes(s) == []
+    open_(s)
+
+
+@pytest.mark.parametrize("bad", ["int", "", None, 1])
+def test_a_bad_id_kind_sends_nothing(bad: object) -> None:
+    s = FakeServer()
+    with pytest.raises((ValueError, TypeError)):
+        open_(s, id_kind=bad)
+    assert s.ops == []
+
+
+@pytest.mark.parametrize("bad", ["a b", "", "x..y"])
+def test_a_bad_name_sends_nothing(bad: str) -> None:
+    s = FakeServer()
+    with pytest.raises(ValueError):
+        run(open_collection(bad, cfg(), "string", polls=1), s, **NOSLEEP)
+    assert s.ops == []
