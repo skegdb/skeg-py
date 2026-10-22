@@ -19,7 +19,7 @@ from skeg._collection_keys import (
     encode_forward,
     encode_reverse,
 )
-from skeg._id_map import Get, Incr, assign
+from skeg._id_map import OVERFLOW, Get, Incr, assign
 from skeg.errors import (
     IdSpaceExhausted,
     MappingIncomplete,
@@ -66,20 +66,25 @@ def replay(
     outcomes: list[object] = [None] * len(exts)
     for i, fault in trace.choices:
         op = pending[i]
-        try:
-            if fault == "before":
-                raise ServerError("ERR refused")
-            if isinstance(op, Get):
-                reply = data.get(op.key)
-            elif isinstance(op, Incr):
-                reply = int(data.get(op.key, b"0")) + 1
-                data[op.key] = str(reply).encode()
+        exc: Exception | None = None
+        reply: object = None
+        if fault == "before":
+            exc = ServerError("ERR refused")
+        elif isinstance(op, Get):
+            reply = data.get(op.key)
+        elif isinstance(op, Incr):
+            reply = int(data.get(op.key, b"0")) + 1
+            if reply > ID_MAX:  # the server's i64 INCR: refused, not applied
+                exc = ServerError(OVERFLOW)
             else:
-                data[op.key] = op.value
-                reply = None
-            if fault == "after":
-                raise OutcomeUnknown("reply lost")
-            pending[i] = machines[i].send(reply)
+                data[op.key] = str(reply).encode()
+        else:
+            data[op.key] = op.value
+        if fault == "after":
+            exc = OutcomeUnknown("reply lost")
+        try:
+            m = machines[i]
+            pending[i] = m.throw(exc) if exc is not None else m.send(reply)
         except StopIteration as e:
             outcomes[i] = ("ok", e.value)
         except MappingIncomplete:
@@ -157,17 +162,18 @@ def test_near_the_end_one_ext_gets_the_last_id_and_the_other_is_exhausted() -> N
 
 
 def test_a_lost_reply_on_the_last_increment_does_not_restart_the_counter() -> None:
-    # x's counter INCR applies and its reply is lost; y then finds no id left.
+    # x's counter INCR takes the last id and its reply is lost; y's INCR is
+    # then refused by the server. The counter stays at the last id.
     lost = [
         t
         for t in explore(["x", "y"], polls=POLLS, max_faults=1, start=NEAR_END)
         if t.outcomes == [("error", 0), ("exhausted", 0)]
-        and t.store.counter == ID_MAX + 1
+        and t.store.counter == ID_MAX
         and t.store.forward == NEAR_END.forward  # x stopped at the counter
     ]
     assert lost
     for t in lost:
         outcomes, data = replay(["x", "y"], t, NEAR_END)
         assert outcomes == t.outcomes
-        assert int(data[K.counter]) == ID_MAX + 1
+        assert int(data[K.counter]) == ID_MAX  # burned, never passed
         assert K.forward(b"x") not in data and K.forward(b"y") not in data

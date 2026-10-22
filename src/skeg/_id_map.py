@@ -14,12 +14,17 @@ hand to interleave them.
 | 2    | INCR election(ext)     | 1                 | 3: this caller won           |
 |      |                        | n > 1             | 5: someone else won          |
 | 3    | INCR counter           | 1..2**63-1        | 4 (the id, never reused)     |
+|      |                        | overflow refused  | IdSpaceExhausted             |
 | 4    | SET reverse(id)        |                   | then SET forward(ext): done  |
 | 5    | GET forward(ext), wait | record            | done: its id                 |
 |      |                        | none, polls left  | 5                            |
 |      |                        | none, no polls    | MappingIncomplete            |
 
-A failed op ends the machine with its error. Election and counter are
+A failed op is thrown into the machine; it ends with that error, except
+the server's overflow refusal on the counter. The server's INCR is i64 and
+refuses past 2**63-1 without applying, which is the mapper's last id: the
+counter stops there. A reply past it (a store that does not refuse) is
+refused by the client too. Election and counter are
 spent, so a retry is a loser: it waits for the forward record, and without
 it reports the mapping incomplete. Only the election winner writes.
 """
@@ -33,7 +38,9 @@ from typing import Protocol
 
 from ._collection_keys import ID_MAX, Keys, decode_forward, decode_reverse
 from ._collection_keys import encode_forward, encode_reverse
-from .errors import IdSpaceExhausted, MappingCorrupt, MappingIncomplete
+from .errors import IdSpaceExhausted, MappingCorrupt, MappingIncomplete, ServerError
+
+OVERFLOW = "ERR increment or decrement would overflow"
 
 
 @dataclass(frozen=True)
@@ -76,7 +83,12 @@ def assign(keys: Keys, ext: bytes, *, polls: int) -> Machine:
     if raw is not None:
         return decode_forward(raw, ext)  # type: ignore[arg-type]
     if _count((yield Incr(keys.election(ext))), "election") == 1:
-        i = _count((yield Incr(keys.counter)), "counter")
+        try:
+            i = _count((yield Incr(keys.counter)), "counter")
+        except ServerError as e:
+            if e.message.startswith(OVERFLOW):
+                raise IdSpaceExhausted("id counter at 2**63-1: no id left") from e
+            raise
         if i > ID_MAX:
             raise IdSpaceExhausted(f"id counter at {i}, past 2**63-1")
         yield Set(keys.reverse(i), encode_reverse(ext))
@@ -114,19 +126,25 @@ def run(
     interval: float = 0.05,
     sleep: Callable[[float], None] = time.sleep,
 ) -> object:
-    reply: object = None
     op = next(machine)
     while True:
-        if isinstance(op, Get):
-            if op.wait:
-                sleep(interval)
-            reply = store.get(op.key)
-        elif isinstance(op, Incr):
-            reply = store.incr(op.key)
-        else:
-            store.set(op.key, op.value)
-            reply = None
+        try:
+            if isinstance(op, Get):
+                if op.wait:
+                    sleep(interval)
+                reply = store.get(op.key)
+            elif isinstance(op, Incr):
+                reply = store.incr(op.key)
+            else:
+                store.set(op.key, op.value)
+                reply = None
+        except Exception as e:  # the machine decides what an error means
+            try:
+                op = machine.throw(e)
+            except StopIteration as done:
+                return done.value
+            continue
         try:
             op = machine.send(reply)
-        except StopIteration as e:
-            return e.value
+        except StopIteration as done:
+            return done.value

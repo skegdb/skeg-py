@@ -48,6 +48,8 @@ class Store:
     def incr(self, key: bytes) -> int:
         def apply() -> int:
             n = int(self.data.get(key, b"0")) + 1
+            if n > ID_MAX:  # the server's INCR is i64, and refuses
+                raise ServerError("ERR increment or decrement would overflow")
             self.data[key] = str(n).encode()
             return n
 
@@ -344,3 +346,41 @@ def test_live_distinct_exts_get_distinct_ids(clients) -> None:  # type: ignore[n
             for k in (keys.election(e), keys.forward(e), keys.reverse(i))
         ],  # type: ignore[arg-type]
     )
+
+
+def test_live_the_server_counter_stops_at_the_mapper_limit(clients) -> None:  # type: ignore[no-untyped-def]
+    # The server's INCR is i64: at 2**63-1 it refuses and keeps the value.
+    # The mapper's limit is the same number, so the counter never passes it.
+    import uuid
+
+    (c,) = clients(1)
+    keys = Keys("py04_live", uuid.uuid4().hex)
+    c.set(keys.counter, str(ID_MAX - 1).encode())
+    assert run(assign(keys, b"x", polls=1), c) == ID_MAX
+    with pytest.raises(IdSpaceExhausted):
+        run(assign(keys, b"y", polls=1), c)
+    assert c.get(keys.counter) == str(ID_MAX).encode()
+    assert c.get(keys.forward(b"y")) is None
+    assert run(lookup(keys, b"x"), c) == ID_MAX  # still reads
+    with pytest.raises(ServerError, match="would overflow"):
+        c.incr(keys.counter)
+    c.delete(
+        keys.counter, keys.election(b"x"), keys.election(b"y"),
+        keys.forward(b"x"), keys.reverse(ID_MAX),
+    )  # fmt: skip
+
+
+def test_an_overflow_refusal_on_the_counter_is_exhausted() -> None:
+    s = Store()
+    s.data[K.counter] = str(ID_MAX).encode()
+    with pytest.raises(IdSpaceExhausted):
+        run(assign(K, b"x", polls=1), s)
+    assert s.data[K.counter] == str(ID_MAX).encode()
+    assert K.reverse(ID_MAX + 1) not in s.data and K.forward(b"x") not in s.data
+
+
+def test_an_overflow_refusal_elsewhere_stays_a_server_error() -> None:
+    s = Store()
+    s.data[K.election(b"x")] = str(ID_MAX).encode()
+    with pytest.raises(ServerError, match="would overflow"):
+        run(assign(K, b"x", polls=1), s)
