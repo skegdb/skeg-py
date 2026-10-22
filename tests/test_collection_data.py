@@ -1,0 +1,234 @@
+"""C3: add, get and delete with u64 ids, outcome per write."""
+
+from __future__ import annotations
+
+import math
+import struct
+
+import pytest
+
+from collection_fake import FakeServer, cfg
+from skeg._id_map import run
+from skeg._open import open_collection
+from skeg.collection import Collection, Refused, Unknown, Written
+from skeg.errors import ProtocolError, StaleDescriptor, StaleSession
+from test_vector_api_08 import Peer
+
+U64_MAX = 2**64 - 1
+VEC = [0.5, 0.25, -1.0, 2.0]
+
+
+def coll(
+    *replies: bytes, dim: int = 4, id_kind: str = "u64"
+) -> tuple[Collection, Peer]:
+    s = FakeServer()
+    opened = run(open_collection("docs", cfg(dim=dim), id_kind, polls=1), s)
+    p = Peer(*replies)
+    return Collection(p.client.bound(), opened), p  # type: ignore[arg-type]
+
+
+def f32(xs: list[float]) -> bytes:
+    return struct.pack(f"<{len(xs)}f", *xs)
+
+
+# ── ids ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("i", [0, U64_MAX])
+def test_the_u64_edges_go_out_exactly(i: int) -> None:
+    c, p = coll(b"+OK\r\n")
+    assert c.add(i, VEC) == Written()
+    assert p.sent()[0][2] == str(i).encode()
+
+
+@pytest.mark.parametrize("bad", [True, False, -1, U64_MAX + 1, 1.0, "1", None])
+def test_bad_ids_are_refused_before_sending(bad: object) -> None:
+    c, p = coll()
+    for call in (lambda: c.add(bad, VEC), lambda: c.get(bad), lambda: c.delete(bad)):  # type: ignore[arg-type]
+        with pytest.raises((TypeError, ValueError)):
+            call()
+    assert p.sent() == []
+
+
+def test_a_vector_of_the_wrong_dim_is_refused_before_sending() -> None:
+    c, p = coll()
+    with pytest.raises(ValueError, match="dim 4"):
+        c.add(1, [1.0, 2.0])
+    with pytest.raises(ValueError, match="dim 4"):
+        c.add(1, f32([1.0] * 5))
+    assert p.sent() == []
+
+
+def test_string_ids_wait_for_their_slice() -> None:
+    c, p = coll(id_kind="string")
+    with pytest.raises(NotImplementedError):
+        c.add(1, VEC)
+
+
+# ── write outcomes, per command ──────────────────────────────────────
+
+VSET_REFUSED = [
+    b"-BACKPRESSURE shard queue full, retry\r\n",
+    b"-ERR vector dim mismatch: index has 4, got 3\r\n",
+    b"-ERR vector component 2 is not finite\r\n",
+    b"-ERR tenant vector quota exceeded: 10 of 10\r\n",
+    b"-ERR vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n",
+    b"-ERR SKEG.VSET payload: at most 1048576 bytes, got 2000000; send it in smaller pieces\r\n",
+    b"-NOAUTH Authentication required.\r\n",
+    b"-ERR admin privileges required\r\n",
+    b"-ERR wrong number of arguments for 'SKEG.VSET'\r\n",
+]
+UNCERTAIN = [
+    b"-ERR storage error: write failed\r\n",
+    b"-ERR shard unavailable\r\n",
+    b"-ERR something new\r\n",
+    b"-NOTDURABLE applied, fsync failed\r\n",  # no such reply at the pin: unknown
+]
+
+
+@pytest.mark.parametrize("reply", VSET_REFUSED)
+def test_add_refusals_sent_before_writing(reply: bytes) -> None:
+    c, _ = coll(reply)
+    assert isinstance(c.add(1, VEC), Refused)
+
+
+@pytest.mark.parametrize("reply", UNCERTAIN)
+def test_add_any_other_error_is_unknown(reply: bytes) -> None:
+    c, _ = coll(reply)
+    assert isinstance(c.add(1, VEC), Unknown)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"-ERR vector dim mismatch: index has 4, got 3\r\n",  # a VSET form
+        b"-ERR tenant vector quota exceeded: 10 of 10\r\n",
+        b"-ERR storage error: write failed\r\n",
+    ],
+)
+def test_delete_classifies_by_its_own_command(reply: bytes) -> None:
+    c, _ = coll(reply)
+    assert isinstance(c.delete(1), Unknown)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"-BACKPRESSURE shard queue full, retry\r\n",
+        b"-ERR vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n",
+        b"-NOAUTH Authentication required.\r\n",
+    ],
+)
+def test_delete_refusals(reply: bytes) -> None:
+    c, _ = coll(reply)
+    assert isinstance(c.delete(1), Refused)
+
+
+def test_a_lost_reply_is_unknown_and_not_retried() -> None:
+    c, p = coll()  # the peer never answers
+    p.client._timeout = 0.2
+    assert isinstance(c.add(1, VEC), Unknown)
+    assert [x[0] for x in p.sent()] == [b"SKEG.VSET"]
+    later = c.add(2, VEC)  # the connection closed: nothing more goes out
+    assert isinstance(later, Refused) and "not sent" in later.reason
+    assert p.sent() == []
+
+
+def test_an_unexpected_reply_is_unknown() -> None:
+    c, _ = coll(b"+QUEUED\r\n")
+    assert isinstance(c.add(1, VEC), Unknown)
+
+
+def test_delete_reports_whether_it_was_there() -> None:
+    c, _ = coll(b":1\r\n", b":0\r\n")
+    assert c.delete(1) == Written(existed=True)
+    assert c.delete(1) == Written(existed=False)
+
+
+# ── get reads the vector itself ──────────────────────────────────────
+
+
+def test_get_returns_the_stored_floats_or_none() -> None:
+    raw = f32(VEC)
+    c, _ = coll(b"$16\r\n" + raw + b"\r\n", b"_\r\n")
+    assert c.get(7) == raw
+    assert c.get(8) is None
+
+
+def test_get_tells_a_malformed_reply_from_a_wrong_dim() -> None:
+    c, _ = coll(b":3\r\n")
+    with pytest.raises(ProtocolError):
+        c.get(1)
+    c, _ = coll(b"$8\r\n" + f32([1.0, 2.0]) + b"\r\n")
+    with pytest.raises(StaleDescriptor, match="dim"):
+        c.get(1)
+
+
+# ── identity ─────────────────────────────────────────────────────────
+
+
+def test_after_a_login_the_collection_sends_nothing() -> None:
+    c, p = coll(b"%1\r\n+server\r\n+skeg\r\n")
+    p.client.hello(3, auth=("bob", "pw"))
+    p.sent()
+    for call in (lambda: c.add(1, VEC), lambda: c.get(1), lambda: c.delete(1)):
+        with pytest.raises(StaleSession):
+            call()
+    assert p.sent() == []
+
+
+# ── live ─────────────────────────────────────────────────────────────
+
+
+def test_live_add_get_delete_at_the_u64_edges(resp_server: dict) -> None:  # type: ignore[type-arg]
+    import uuid
+
+    from skeg._collection_keys import NameKeys
+    from skeg.config import IndexConfig
+    from skeg.errors import ServerError
+    from skeg.resp import RespClient
+
+    name = f"c3live{uuid.uuid4().hex[:8]}"
+    cl = RespClient.connect(str(resp_server["host"]), int(resp_server["port"]))
+    cl.hello(3)
+    try:
+        c = Collection.open(
+            cl,
+            name,
+            IndexConfig(dim=4, embedding_space="m", kind="f32", backend="flat"),
+        )
+        for i in (0, U64_MAX):
+            assert c.add(i, VEC) == Written()
+            assert c.get(i) == f32(VEC)
+        assert c.get(5) is None
+        assert c.delete(U64_MAX) == Written(existed=True)
+        assert c.delete(U64_MAX) == Written(existed=False)
+        assert c.get(U64_MAX) is None and c.get(0) == f32(VEC)
+        bad = c.add(1, [math.nan, 0.0, 0.0, 0.0])
+        assert isinstance(bad, Refused), bad  # the server's component check
+    finally:
+        try:
+            cl.vindex_drop(name)
+        except ServerError:
+            pass
+        k = NameKeys(name)
+        cl.delete(k.descriptor, k.init)
+        cl.close()
+
+
+def test_an_uncertain_error_is_not_retried_on_a_live_connection() -> None:
+    c, p = coll(b"-ERR storage error: write failed\r\n", b"+OK\r\n")
+    assert isinstance(c.add(1, VEC), Unknown)
+    assert [x[0] for x in p.sent()] == [b"SKEG.VSET"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"-ERR vindex 'docs' is being dropped\r\n",
+        b"-ERR vindex 'do'cs' not found\r\n",
+    ],
+)
+def test_only_the_exact_not_found_form_is_a_refusal(reply: bytes) -> None:
+    c, _ = coll(reply)
+    assert isinstance(c.add(1, VEC), Unknown)
