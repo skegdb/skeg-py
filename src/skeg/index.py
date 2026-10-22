@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .config import IndexConfig, check_index_name, check_supported
+from .config import IndexConfig, Metric, check_index_name, check_supported
 from .errors import ConfigMismatch, ServerError, SkegError
 from .types import IndexInfo
 
@@ -39,6 +39,11 @@ class Index:
         """
         info = self.info()
         if info is None:
+            if config.metric is not Metric.COSINE:
+                raise ValueError(
+                    f"metric {config.metric.value}: CREATE takes no metric, "
+                    "and an index created now scores cosine"
+                )
             check_supported(config, self._client.skeg_capabilities())
             try:
                 self._client.vindex_create(
@@ -73,13 +78,10 @@ def _compare(name: str, config: IndexConfig, info: IndexInfo) -> None:
     ]
     if config.l is not None:
         want.append(("l", config.l, info.l))
-    # A server that reports a metric is held to it; one that does not
-    # scores cosine and the metric is restated client side.
-    if "metric" in info.extra:
-        found = info.extra["metric"]
-        if isinstance(found, bytes):
-            found = found.decode("utf-8", "replace")
-        want.append(("metric", config.metric.value, found))
+    found = info.extra.get("metric", b"cosine")  # unreported: cosine
+    if isinstance(found, bytes):
+        found = found.decode("utf-8", "replace")
+    want.append(("metric", config.metric.value, found))
     for field, expected, found in want:
         if expected != found:
             raise ConfigMismatch(name, field, expected, found)
