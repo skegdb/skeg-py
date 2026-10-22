@@ -454,9 +454,13 @@ class RespClient:
         return out
 
     def vdel(self, name: str, vec_id: int) -> int:
-        """Returns 1 when the id was present, 0 otherwise."""
+        """Returns 1 when the id was present, 0 otherwise. Any other reply
+        raises `ProtocolError`: the delete was sent, its outcome is unknown."""
         _check_id(vec_id)
-        return int(self._cmd([b"SKEG.VDEL", name.encode(), str(vec_id).encode()]))  # type: ignore[arg-type]
+        reply = self._cmd([b"SKEG.VDEL", name.encode(), str(vec_id).encode()])
+        if type(reply) is not int or reply not in (0, 1):
+            raise ProtocolError(f"VDEL answered {reply!r}, not the integer 0 or 1")
+        return reply
 
     def vsearch(
         self,
