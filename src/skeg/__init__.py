@@ -31,7 +31,9 @@ from .binary import BinaryClient, Hit, VectorBackend, VectorKind, VectorKindV2
 from .config import Backend, IndexConfig, Kind, Metric, Persistence
 from .errors import (
     ConfigMismatch,
+    DescriptorCorrupt,
     IdSpaceExhausted,
+    IncompleteCollection,
     MappingCorrupt,
     MappingIncomplete,
     NotConnected,
@@ -40,7 +42,9 @@ from .errors import (
     ProtocolError,
     ServerError,
     SkegError,
+    StaleDescriptor,
     StaleSession,
+    UnmanagedIndex,
 )
 from .index import Index
 from .resp import RespClient
@@ -114,8 +118,10 @@ __all__ = [
     "Backend",
     "BinaryClient",
     "ConfigMismatch",
+    "DescriptorCorrupt",
     "Hit",
     "IdSpaceExhausted",
+    "IncompleteCollection",
     "Index",
     "IndexConfig",
     "Kind",
@@ -130,7 +136,9 @@ __all__ = [
     "RespClient",
     "ServerError",
     "SkegError",
+    "StaleDescriptor",
     "StaleSession",
+    "UnmanagedIndex",
     "VectorBackend",
     "VectorKind",
     "VectorKindV2",

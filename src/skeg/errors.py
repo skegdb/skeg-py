@@ -106,3 +106,22 @@ class IdSpaceExhausted(SkegError):
 class StaleSession(SkegError):
     """A view bound to a session token, used after the connection's
     identity moved (a login the server accepted). Nothing was sent."""
+
+
+class DescriptorCorrupt(SkegError):
+    """A collection descriptor that is not a canonical schema 1 record."""
+
+
+class UnmanagedIndex(SkegError):
+    """An index exists under the collection's name, but no collection was
+    ever initialised there. Its data is not attributed to the caller."""
+
+
+class IncompleteCollection(SkegError):
+    """A collection's init election was won, but no descriptor appeared.
+    The winner may still be writing: nobody resets the election."""
+
+
+class StaleDescriptor(SkegError):
+    """The descriptor no longer describes the live index (another
+    incarnation, or another configuration). Nothing is overwritten."""
