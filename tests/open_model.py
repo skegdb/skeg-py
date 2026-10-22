@@ -78,6 +78,8 @@ def step(w: World, o: Opener, fault: str | None, polls: int) -> tuple[World, Ope
     if s == "unmanaged":
         if w.index is not None:
             return w, replace(o, step="recheck")
+        return w, replace(o, step="caps")
+    if s == "caps":  # the request against capabilities, before voting
         return w, replace(o, step="elect")
     if s == "recheck":  # GET init again: initialised meanwhile?
         if w.init:
@@ -86,12 +88,10 @@ def step(w: World, o: Opener, fault: str | None, polls: int) -> tuple[World, Ope
     if s == "elect":
         w = replace(w, init=w.init + 1)
         o = (
-            replace(o, step="caps", won=True)
+            replace(o, step="create", won=True)
             if w.init == 1
             else replace(o, step="wait", polls_left=polls)
         )
-    elif s == "caps":
-        return w, replace(o, step="create")
     elif s == "create":
         assert o.won, "only the winner creates"
         if w.index is None:

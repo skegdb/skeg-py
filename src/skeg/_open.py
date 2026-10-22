@@ -14,8 +14,9 @@ INFO, the election and the descriptor write all carry the session token.
 |      |                         | none                  | 4                             |
 | 3b   | GET init                | present               | 5: initialised meanwhile      |
 |      |                         | none                  | UnmanagedIndex                |
-| 4    | INCR init               | 1                     | CAPABILITIES, CREATE, INFO,   |
-|      |                         |                       | compare, SET descriptor: done |
+| 3c   | CAPABILITIES            | request unsupported   | ValueError, nothing written   |
+| 4    | INCR init               | 1                     | CREATE, INFO, compare,        |
+|      |                         |                       | SET descriptor: done          |
 |      |                         | n > 1                 | 5                             |
 | 5    | GET descriptor, wait    | present               | 6                             |
 |      |                         | none, no polls left   | IncompleteCollection          |
@@ -24,7 +25,9 @@ INFO, the election and the descriptor write all carry the session token.
 |      |                         | otherwise             | StaleDescriptor               |
 |      |                         | request differs       | ConfigMismatch                |
 
-Only the election's 1 writes. A loser never adopts a configuration: it
+Name and id_kind are checked before any I/O, and the request against the
+server's capabilities before the election, so a request that is already
+known to be invalid changes nothing. Only the election's 1 writes. A loser never adopts a configuration: it
 compares the published descriptor with its own request. Nothing here
 resets the election or overwrites a descriptor.
 """
@@ -36,9 +39,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._collection_keys import NameKeys
-from ._descriptor import Descriptor, decode, encode
+from ._descriptor import ID_KINDS, Descriptor, decode, encode
 from ._id_map import Get, Incr, Machine, Set, _count
-from .config import IndexConfig, check_supported
+from .config import IndexConfig, check_index_name, check_supported
 from .errors import (
     ConfigMismatch,
     IncompleteCollection,
@@ -115,6 +118,11 @@ def _effective(
 def _check_published(
     name: str, d: Descriptor, info: IndexInfo | None, config: IndexConfig, id_kind: str
 ) -> None:
+    for field in ("collection", "vindex"):
+        if getattr(d, field) != name:
+            raise StaleDescriptor(
+                f"collection {name!r}: descriptor {field} is {getattr(d, field)!r}"
+            )
     if info is None:
         raise StaleDescriptor(f"collection {name!r}: its index is gone")
     if info.incarnation != d.incarnation:
@@ -148,6 +156,9 @@ def _check_published(
 def open_collection(
     name: str, config: IndexConfig, id_kind: str, *, polls: int
 ) -> Machine:
+    check_index_name(name)
+    if id_kind not in ID_KINDS:
+        raise ValueError(f"id_kind: one of {', '.join(ID_KINDS)}, got {id_kind!r}")
     keys = NameKeys(name)
     raw = yield Get(keys.descriptor)
     if raw is None:
@@ -161,13 +172,15 @@ def open_collection(
                         f"index {name!r} exists, but no collection was initialised there"
                     )
                 initialising = True  # someone else's: wait for it
+            announced = False
+            if not initialising:
+                caps = yield Caps()
+                check_supported(config, caps)  # type: ignore[arg-type]
+                announced = isinstance(caps, dict) and b"metrics" in caps
             if (
                 not initialising
                 and _count((yield Incr(keys.init)), "init election") == 1
             ):
-                caps = yield Caps()
-                check_supported(config, caps)  # type: ignore[arg-type]
-                announced = isinstance(caps, dict) and b"metrics" in caps
                 yield Create(name, config, config.metric.value if announced else None)
                 info = yield Info(name)
                 if info is None:
