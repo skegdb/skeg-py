@@ -87,11 +87,13 @@ class PipelineStopped(SkegError):
 
 
 class MappingIncomplete(SkegError):
-    """An external id's election was won, but its mapping never appeared.
+    """An external id's election was won, but its mapping did not appear
+    within the wait.
 
-    The winner failed or died between the election and the forward record.
-    Nobody else takes the id over: what the winner wrote may already be in
-    use. Repairing it is an explicit operator step.
+    Its writer may still be running, or may have stopped between the
+    election and the forward record: a timeout does not tell which. Nobody
+    else takes the id over: what the winner wrote may already be in use.
+    Repairing a stopped writer is an explicit operator step.
     """
 
 

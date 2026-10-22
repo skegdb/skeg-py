@@ -13,10 +13,15 @@ Every outcome carries the numeric id when one is mapped. With string ids,
 `stage` says where an add stopped: "mapping" (the id map) or "vector"
 (VSET). A `Refused` vector with an id means the mapping exists and stays;
 only the vector was not written. An error inside the mapping is `Unknown`
-unless the mapper itself refused: `MappingIncomplete` (an earlier writer
-never finished) or `IdSpaceExhausted`, which are `Refused` at "mapping".
+unless the mapper itself refused: `MappingIncomplete` (the mapping did not
+appear within the wait; its writer may still be running) or
+`IdSpaceExhausted`, which are `Refused` at "mapping".
 Mappings are never deleted: a delete removes the vector, and adding the
 same external id again takes its old number back.
+
+`search` returns the server's hits in its order, each with its key; with
+string ids a hit is resolved through its reverse record, and a hit that
+cannot be resolved raises rather than being dropped.
 
 `NotDurable` (applied, not durable) is in the contract but not here: the
 pinned server has no such reply, and an unknown reply stays `Unknown`.
@@ -35,12 +40,13 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from ._collection_keys import Keys, check_ext
-from ._id_map import assign, lookup, run
+from ._collection_keys import ID_MAX, Keys, check_ext
+from ._id_map import assign, lookup, resolve, run
 from ._open import Opened, open_collection
 from .config import IndexConfig
 from .errors import (
     IdSpaceExhausted,
+    MappingCorrupt,
     MappingIncomplete,
     NotConnected,
     ProtocolError,
@@ -71,6 +77,19 @@ class Unknown:
 
 
 Outcome = Written | Refused | Unknown
+
+
+@dataclass(frozen=True)
+class Match:
+    """One search hit: `key` is the caller's key (the u64 id, or the
+    external string), `id` the vector id. Score and payload as the server
+    sent them, in the server's order."""
+
+    key: int | str
+    id: int
+    score: float
+    payload: bytes | None = None
+
 
 # Forms skeg sends before writing (source 3ad9f366), after "ERR ".
 _COMMON = (
@@ -251,3 +270,40 @@ class Collection:
                 f"the descriptor says {self.dim}"
             )
         return raw
+
+    def search(
+        self,
+        query: bytes | Iterable[float],
+        k: int = 10,
+        *,
+        l_search: int = 0,
+        with_payload: bool = False,
+        filter: str | None = None,
+    ) -> list[Match]:
+        """The server's hits, in its order, with their keys.
+
+        A string key is read from the reverse record of the handle's
+        incarnation, one GET per hit. A hit without a valid reverse raises
+        `MappingCorrupt`; any error while resolving raises too: no partial
+        list, nothing written or repaired. After a login on the connection
+        the next read is not sent (`StaleSession`).
+        """
+        raw = self._vector(query)
+        if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+            raise ValueError(f"k must be an int of at least 1, got {k!r}")
+        hits = self._view.vsearch(
+            self.name, raw, k=k, l_search=l_search,
+            with_payload=with_payload, filter=filter,
+        )  # fmt: skip
+        if len(hits) > k:
+            raise ProtocolError(f"VSEARCH k={k} answered {len(hits)} hits")
+        # ponytail: one round trip per hit; pipeline the GETs if k grows large
+        return [Match(self._key(h.id), h.id, h.score, h.payload) for h in hits]
+
+    def _key(self, i: int) -> int | str:
+        if not self._strings:
+            return i
+        if not 1 <= i <= ID_MAX:
+            raise MappingCorrupt(f"vector id {i} is outside the mapper's 1..2**63-1")
+        ext = run(resolve(self._keys, i), self._view, **self._run)  # type: ignore[arg-type]
+        return ext.decode("utf-8")  # type: ignore[attr-defined]

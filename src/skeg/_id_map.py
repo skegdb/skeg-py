@@ -112,8 +112,8 @@ def assign(keys: Keys, ext: bytes, *, polls: int) -> Machine:
         if raw is not None:
             return decode_forward(raw, ext)  # type: ignore[arg-type]
     raise MappingIncomplete(
-        f"external id {ext!r}: elected, but no mapping appeared; "
-        f"its writer failed between {keys.election(ext)!r} and {keys.forward(ext)!r}"
+        f"external id {ext!r}: the mapping did not appear within the wait; "
+        f"its writer may still be running ({keys.forward(ext)!r} not written)"
     )
 
 

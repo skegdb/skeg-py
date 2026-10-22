@@ -30,6 +30,8 @@ Multi-tenant:
 
 from __future__ import annotations
 
+import math
+import re
 import socket
 import struct
 import threading
@@ -37,7 +39,15 @@ import time
 from collections.abc import Iterable
 from types import TracebackType
 
-from ._resp_codec import INCOMPLETE, Decoder, ErrorReply, Limits, Push, first_error
+from ._resp_codec import (
+    _DOUBLE,
+    INCOMPLETE,
+    Decoder,
+    ErrorReply,
+    Limits,
+    Push,
+    first_error,
+)
 from .binary import Hit
 from .index import Index
 from .types import IndexInfo, WriteResult
@@ -814,16 +824,37 @@ def _hits(reply: object, with_payload: bool) -> list[Hit]:
     hits = []
     for i in range(0, len(reply), stride):
         payload = reply[i + 2] if with_payload else None
+        if payload is not None and not isinstance(payload, (bytes, bytearray)):
+            raise ProtocolError(f"VSEARCH hit payload not bulk or null: {payload!r}")
         hits.append(
             Hit(
-                id=int(_as_bytes(reply[i])),
-                score=float(_as_bytes(reply[i + 1])),
-                payload=bytes(payload)
-                if isinstance(payload, (bytes, bytearray))
-                else None,
+                id=_hit_id(reply[i]),
+                score=_hit_score(reply[i + 1]),
+                payload=None if payload is None else bytes(payload),
             )
         )
     return hits
+
+
+_U64_TEXT = re.compile(rb"0|[1-9][0-9]{0,19}")
+
+
+def _hit_id(v: object) -> int:
+    """A bulk of decimal digits in u64, parsed as int: exact, no float."""
+    if isinstance(v, (bytes, bytearray)) and _U64_TEXT.fullmatch(v):
+        i = int(v)
+        if i < 1 << 64:
+            return i
+    raise ProtocolError(f"VSEARCH hit id not a u64 bulk: {v!r}")
+
+
+def _hit_score(v: object) -> float:
+    """A finite double: RESP3 sends a double, RESP2 its text."""
+    if isinstance(v, (bytes, bytearray)) and _DOUBLE.fullmatch(v):
+        v = float(v)
+    if type(v) is float and math.isfinite(v):
+        return v
+    raise ProtocolError(f"VSEARCH hit score not a finite double: {v!r}")
 
 
 def _pack_vector(v: bytes | Iterable[float]) -> bytes:

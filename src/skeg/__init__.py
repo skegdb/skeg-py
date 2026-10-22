@@ -46,7 +46,7 @@ from .errors import (
     StaleSession,
     UnmanagedIndex,
 )
-from .collection import Collection, Refused, Unknown, Written
+from .collection import Collection, Match, Refused, Unknown, Written
 from .index import Index
 from .resp import RespClient
 
@@ -129,6 +129,7 @@ __all__ = [
     "Kind",
     "MappingCorrupt",
     "MappingIncomplete",
+    "Match",
     "Metric",
     "Persistence",
     "NotConnected",

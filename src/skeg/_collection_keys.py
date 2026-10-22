@@ -133,4 +133,10 @@ def decode_reverse(raw: bytes) -> bytes:
     ext = raw[34:]
     if hashlib.sha256(ext).digest() != raw[2:34]:
         raise MappingCorrupt("reverse record digest does not match its id")
+    if len(ext) > EXT_MAX:
+        raise MappingCorrupt(f"reverse record holds an id of {len(ext)} bytes")
+    try:
+        ext.decode("utf-8")
+    except UnicodeDecodeError:
+        raise MappingCorrupt(f"reverse record holds non-UTF-8 {ext[:40]!r}") from None
     return ext
