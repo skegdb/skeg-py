@@ -57,6 +57,7 @@ from .errors import (
     ServerError,
     StaleDescriptor,
     StaleSession,
+    Unresolved,
 )
 from .resp import Bound, RespClient, _check_count, _check_id, _hits, _vector
 from .resp import _vsearch_parts
@@ -143,10 +144,11 @@ def _outcome(command: str, e: Exception, i: int | None) -> Outcome:
     return Unknown(str(e), id=i)
 
 
-def _mapping_outcome(e: Exception) -> Outcome:
+def _mapping_outcome(e: Exception, i: int | None = None) -> Outcome:
+    """`i`: the id the counter gave before the mapping stopped, if any."""
     if isinstance(e, (MappingIncomplete, IdSpaceExhausted)):
         return Refused(str(e), stage="mapping")
-    return Unknown(str(e), stage="mapping")
+    return Unknown(str(e), id=i, stage="mapping")
 
 
 class Collection:
@@ -227,10 +229,9 @@ class Collection:
         if ext is None:
             i = key
         else:
+            t = _Timed(self._view, lambda: False, self._keys.counter)
             try:
-                i = run(
-                    assign(self._keys, ext, polls=self._polls), self._view, **self._run
-                )  # type: ignore[arg-type]
+                i = run(assign(self._keys, ext, polls=self._polls), t, **self._run)
             except (
                 ServerError,
                 ProtocolError,
@@ -238,7 +239,7 @@ class Collection:
                 MappingIncomplete,
                 IdSpaceExhausted,
             ) as e:
-                return _mapping_outcome(e)
+                return _mapping_outcome(e, t.id)
         try:
             self._view.vset(self.name, i, raw)
         except (ServerError, ProtocolError, NotConnected) as e:
@@ -332,15 +333,17 @@ class Collection:
         """`add` for each `(key, vector)`, VSETs pipelined a window at a
         time; one outcome per item taken, in input order (see `Batch`).
 
-        Not atomic, never retried. An invalid item is `Refused` at stage
-        "input" and the batch goes on; it stops on a lost reply, a login,
-        a closed connection, the deadline (seconds, for the whole batch) or
-        an input that raises. Items taken but not sent are `Refused`
-        "not sent"."""
+        Not atomic, never retried. An invalid item, or one whose VSET would
+        exceed `max_bytes` (with string ids, sized for the largest id), is
+        `Refused` at stage "input", before any mapping, and the batch goes
+        on; it stops on a lost reply, a login, a closed connection, the
+        deadline (seconds, for the whole batch) or an input that raises.
+        Items taken but not sent are `Refused` "not sent"; a mapping cut
+        after its first write is `Unknown` at "mapping"."""
         late = self._late(deadline)
-        top = b"%d" % (2**64 - 1)
-        cap = _cap(window, max_bytes, [b"SKEG.VSET", self.name.encode(), top,
-                                       bytes(4 * self.dim)])  # fmt: skip
+        name = self.name.encode()
+        top = b"%d" % (ID_MAX if self._strings else 2**64 - 1)
+        cap = _cap(window, max_bytes, [b"SKEG.VSET", name, top, bytes(4 * self.dim)])
 
         def prep(item: Any) -> tuple[bool, Any]:
             try:
@@ -349,23 +352,31 @@ class Collection:
                 if ext is None:
                     _check_id(key)
                 raw = self._vector(vector)
+                _fits([b"SKEG.VSET", name, top if ext else b"%d" % key, raw], max_bytes)
             except (TypeError, ValueError) as e:
                 return True, Refused(f"invalid item: {e}", stage="input")
             if ext is None:
                 return False, (key, raw)
-            t = _Timed(self._view, late)
+            t = _Timed(self._view, late, self._keys.counter)
             try:
                 i = run(assign(self._keys, ext, polls=self._polls), t, **self._run)
             except _Late:
+                if t.writes:  # the election or more went out
+                    why = f"deadline after {t.writes} mapping writes; vector not sent"
+                    raise _Stop(
+                        Unknown(why, id=t.id, stage="mapping"), "deadline"
+                    ) from None
                 raise _Stop(
-                    Refused("deadline: the mapping did not complete", stage="mapping"),
-                    "deadline",
+                    Refused("not sent: deadline", stage="mapping"), "deadline"
                 ) from None
             except OutcomeUnknown as e:
-                raise _Stop(Unknown(str(e), stage="mapping"), f"reply lost: {e}") from e
+                lost = Unknown(str(e), id=t.id, stage="mapping")
+                raise _Stop(lost, f"reply lost: {e}") from e
             except (StaleSession, NotConnected) as e:
                 if t.writes:  # the election or more went out
-                    raise _Stop(Unknown(str(e), stage="mapping"), _why(e)) from e
+                    raise _Stop(
+                        Unknown(str(e), id=t.id, stage="mapping"), _why(e)
+                    ) from e
                 raise _Stop(Refused(f"not sent: {e}", stage="mapping"), _why(e)) from e
             except (
                 ServerError,
@@ -374,7 +385,7 @@ class Collection:
                 MappingIncomplete,
                 IdSpaceExhausted,
             ) as e:
-                return True, _mapping_outcome(e)
+                return True, _mapping_outcome(e, t.id)
             return False, (i, raw)
 
         def done(s: tuple[int, bytes], r: object) -> Outcome:
@@ -385,8 +396,8 @@ class Collection:
             return Unknown(f"VSET answered {r!r}, not OK", id=s[0])
 
         return self._drive(
-            items, cap, late, prep,
-            cmd=lambda s: [b"SKEG.VSET", self.name.encode(), str(s[0]).encode(), s[1]],
+            items, cap, max_bytes, late, prep,
+            cmd=lambda s: [b"SKEG.VSET", name, str(s[0]).encode(), s[1]],
             done=done,
             unsent=lambda s, why: Refused(f"not sent: {why}", id=s[0]),
             lost=lambda s, e: Unknown(str(e), id=s[0]),
@@ -404,14 +415,16 @@ class Collection:
         vector, None, or the error of that key (`StaleDescriptor` for a
         vector of another dim, `NotSent` after a stop)."""
         late = self._late(deadline)
-        top = b"%d" % (2**64 - 1)
-        cap = _cap(window, max_bytes, [b"SKEG.VGET", self.name.encode(), top])
+        name = self.name.encode()
+        top = b"%d" % (ID_MAX if self._strings else 2**64 - 1)
+        cap = _cap(window, max_bytes, [b"SKEG.VGET", name, top])
 
         def prep(key: Any) -> tuple[bool, Any]:
             try:
                 ext = self._ext(key) if self._strings else None
                 if ext is None:
                     _check_id(key)
+                _fits([b"SKEG.VGET", name, top if ext else b"%d" % key], max_bytes)
             except (TypeError, ValueError) as e:
                 return True, e
             if ext is None:
@@ -438,8 +451,8 @@ class Collection:
             return raw
 
         return self._drive(
-            keys, cap, late, prep,
-            cmd=lambda i: [b"SKEG.VGET", self.name.encode(), str(i).encode()],
+            keys, cap, max_bytes, late, prep,
+            cmd=lambda i: [b"SKEG.VGET", name, str(i).encode()],
             done=done,
             unsent=lambda i, why: NotSent(why),
             lost=lambda i, e: e,
@@ -459,7 +472,9 @@ class Collection:
     ) -> Batch:
         """`search` for each query, pipelined; one result per query: its
         list of `Match`, or the error of that query. A query whose hits
-        cannot all be resolved carries the error, never a shorter list."""
+        cannot all be resolved carries the error, never a shorter list.
+        After a stop, a query never sent is `NotSent`; one answered whose
+        hits were not resolved is `Unresolved`."""
         if isinstance(k, bool) or not isinstance(k, int) or k < 1:
             raise ValueError(f"k must be an int of at least 1, got {k!r}")
         late = self._late(deadline)
@@ -471,9 +486,11 @@ class Collection:
 
         def prep(q: Any) -> tuple[bool, Any]:
             try:
-                return False, self._vector(q)
+                raw = self._vector(q)
+                _fits(cmd(raw), max_bytes)
             except (TypeError, ValueError) as e:
                 return True, e
+            return False, raw
 
         def done(raw: bytes, r: object) -> object:
             if isinstance(r, ServerError):
@@ -483,13 +500,14 @@ class Collection:
                     _hits(r, with_payload), k, _Timed(self._view, late)
                 )
             except Exception as e:  # noqa: BLE001 - classified by _read_stop
-                _read_stop(e)
+                _read_stop(e, Unresolved)
                 return e
 
         return self._drive(
-            queries, cap, late, prep, cmd=cmd, done=done,
+            queries, cap, max_bytes, late, prep, cmd=cmd, done=done,
             unsent=lambda raw, why: NotSent(why),
             lost=lambda raw, e: e,
+            cut=lambda raw, why: Unresolved(why),
         )  # fmt: skip
 
     def _late(self, deadline: float | None) -> Callable[[], bool]:
@@ -506,6 +524,7 @@ class Collection:
         self,
         items: Iterable[Any],
         cap: int,
+        max_bytes: int,
         late: Callable[[], bool],
         prep: Callable[[Any], tuple[bool, Any]],
         *,
@@ -513,9 +532,11 @@ class Collection:
         done: Callable[[Any, object], object],
         unsent: Callable[[Any, str], object],
         lost: Callable[[Any, OutcomeUnknown], object],
+        cut: Callable[[Any, str], object] | None = None,
     ) -> Batch:
         """The batch state machine (tests/batch_model.py): take items into
-        a window, send it as one pipeline call, fill each position."""
+        a window, send it as one pipeline call, fill each position. `cut`
+        is for an item answered but left unfinished when `done` stops."""
         out: list[object] = []
         it = iter(items)
         while True:
@@ -550,7 +571,9 @@ class Collection:
             if send and late():
                 send, stop = False, stop or "deadline"
             if send:
-                stop, at = self._send(win, out, cmd, done, unsent, lost, stop)
+                stop, at = self._send(
+                    win, out, cmd, done, unsent, lost, cut or unsent, max_bytes, stop
+                )
             elif win:
                 for pos, s in win:
                     out[pos] = unsent(s, stop)  # type: ignore[arg-type]
@@ -568,15 +591,19 @@ class Collection:
         done: Callable[[Any, object], object],
         unsent: Callable[[Any, str], object],
         lost: Callable[[Any, OutcomeUnknown], object],
+        cut: Callable[[Any, str], object],
+        max_bytes: int,
         stop: str | None,
     ) -> tuple[str | None, int | None]:
         """One window, one pipeline call: the session token is checked
-        under the lock before anything goes out."""
+        under the lock before anything goes out. Every item fits
+        `max_bytes` and `cap` items of the largest do too, so the pipeline
+        sends the window whole."""
         cmds = [cmd(s) for _, s in win]
         gone: OutcomeUnknown | None = None
         try:
             replies = self._view.pipeline(
-                cmds, max_commands=len(cmds), max_bytes=sum(map(_size, cmds))
+                cmds, max_commands=len(cmds), max_bytes=max_bytes
             )
         except OutcomeUnknown as e:
             replies, gone = list(e.completed), e
@@ -588,12 +615,13 @@ class Collection:
             try:
                 out[pos] = done(s, r)
             except _Stop as st:
+                why = f"reply lost: {gone}" if gone else st.reason
                 out[pos] = st.result
                 for p2, s2 in win[j + 1 : len(replies)]:
-                    out[p2] = unsent(s2, st.reason)
+                    out[p2] = cut(s2, why)  # answered, not finished
                 for p2, s2 in win[len(replies) :]:
-                    out[p2] = lost(s2, gone) if gone else unsent(s2, st.reason)
-                return st.reason, pos
+                    out[p2] = lost(s2, gone)  # type: ignore[arg-type]
+                return why, pos
         if gone is not None:
             for pos, s in win[len(replies) :]:
                 out[pos] = lost(s, gone)
@@ -606,8 +634,9 @@ class Batch:
     """One result per item taken from the input, in input order.
 
     `stopped` says why the batch ended before its input did. `stopped_at`
-    is the first position without a completed result: from it up to
-    `len(results)` items are uncertain or not sent, and the input past
+    is the first position without a completed result. Positions from it
+    up to `len(results)` hold uncertain, unsent or unresolved items, and
+    also items refused at the input, which are complete. The input past
     `len(results)` was not read."""
 
     results: list[Any]
@@ -627,24 +656,35 @@ class _Stop(Exception):
 
 
 class _Timed:
-    """The store the mapper sees in a batch. Each read checks the deadline
-    first, so polling cannot outlive it; completed writes are counted to
-    tell a stop before any effect from one after."""
+    """The store the mapper sees. Each op checks the deadline first, so
+    neither polling nor the next write can outlive it. Completed writes are
+    counted to tell a stop before any effect from one after, and `id` keeps
+    what the `counter` key answered, so a stopped mapping reports it."""
 
-    def __init__(self, view: Any, late: Callable[[], bool]) -> None:
-        self._view, self._late, self.writes = view, late, 0
+    def __init__(
+        self, view: Any, late: Callable[[], bool], counter: bytes | None = None
+    ) -> None:
+        self._view, self._late, self._counter = view, late, counter
+        self.writes, self.id = 0, None
 
-    def get(self, key: bytes) -> bytes | None:
+    def _check(self) -> None:
         if self._late():
             raise _Late
+
+    def get(self, key: bytes) -> bytes | None:
+        self._check()
         return self._view.get(key)  # type: ignore[no-any-return]
 
     def incr(self, key: bytes) -> int:
+        self._check()
         n = self._view.incr(key)
         self.writes += 1
+        if key == self._counter:
+            self.id = n
         return n  # type: ignore[no-any-return]
 
     def set(self, key: bytes, value: bytes) -> None:
+        self._check()
         self._view.set(key, value)
         self.writes += 1
 
@@ -655,15 +695,16 @@ def _why(e: Exception) -> str:
     return f"connection: {e}"
 
 
-def _read_stop(e: Exception) -> None:
+def _read_stop(e: Exception, cut: Callable[[str], object] = NotSent) -> None:
     """For reads: a lost reply, a login, a closed connection or the
-    deadline stop the batch; any other error stays with its item."""
+    deadline stop the batch, and the item at hand is `cut`; any other
+    error stays with its item."""
     if isinstance(e, _Late):
-        raise _Stop(NotSent("deadline"), "deadline") from None
+        raise _Stop(cut("deadline"), "deadline") from None
     if isinstance(e, OutcomeUnknown):
         raise _Stop(e, f"reply lost: {e}") from e
     if isinstance(e, (StaleSession, NotConnected)):
-        raise _Stop(NotSent(_why(e)), _why(e)) from e
+        raise _Stop(cut(_why(e)), _why(e)) from e
     if not isinstance(e, (ServerError, ProtocolError, MappingCorrupt)):
         raise e
 
@@ -672,9 +713,16 @@ def _size(parts: list[bytes]) -> int:
     return len(RespClient._encode(parts))
 
 
+def _fits(parts: list[bytes], max_bytes: int) -> None:
+    n = _size(parts)
+    if n > max_bytes:
+        raise ValueError(f"command of {n} bytes over max_bytes {max_bytes}")
+
+
 def _cap(window: int, max_bytes: int, largest: list[bytes]) -> int:
     """Items per window: at most `window`, and at most `max_bytes` of the
-    largest command (at least one)."""
+    largest command. At least one: an item over `max_bytes` is refused
+    on its own (`_fits`), so a window of one always fits."""
     _check_count("window", window)
     _check_count("max_bytes", max_bytes)
     return max(1, min(window, max_bytes // _size(largest)))

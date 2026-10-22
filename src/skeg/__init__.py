@@ -46,6 +46,7 @@ from .errors import (
     StaleDescriptor,
     StaleSession,
     UnmanagedIndex,
+    Unresolved,
 )
 from .collection import Batch, Collection, Match, Refused, Unknown, Written
 from .index import Index
@@ -147,6 +148,7 @@ __all__ = [
     "StaleSession",
     "Unknown",
     "UnmanagedIndex",
+    "Unresolved",
     "Written",
     "VectorBackend",
     "VectorKind",

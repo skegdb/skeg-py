@@ -1,6 +1,6 @@
 """C6: batches. The batch model (batch_model.py) replayed against
-`Collection.add_many` through the real client and decoder, then string ids,
-reads and `search_many`.
+`add_many` (u64 and string ids) and `search_many` through the real client
+and decoder, then targeted cases for reads, mapping and limits.
 """
 
 from __future__ import annotations
@@ -12,9 +12,10 @@ from collections.abc import Iterator
 
 import pytest
 
-from batch_model import KINDS, check
+from batch_model import HITS, KINDS, MAP_NEW, check
 from batch_model import run as model_run
 from collection_fake import DataServer, FakeServer, cfg
+from skeg._collection_keys import encode_forward, encode_reverse
 from skeg._id_map import run
 from skeg._open import open_collection
 from skeg.collection import Batch, Collection, Match, Refused, Unknown, Written
@@ -25,15 +26,23 @@ from skeg.errors import (
     ProtocolError,
     ServerError,
     StaleDescriptor,
+    Unresolved,
 )
+from skeg.resp import RespClient, _vsearch_parts
 from test_vector_api_08 import Peer
 
 U64_MAX = 2**64 - 1
 KEYS = [7, 7, 0, U64_MAX]  # a duplicate and both u64 edges
+EXTS = ("a", "a", "b")  # a duplicate, then a new ext
+HIT_EXTS = ("b", "a")  # search hits: ids 2 and 1, in the server's order
 HELLO = b"%1\r\n+server\r\n+skeg\r\n"
 REPLY = {"ok": b"+OK\r\n", "refused": b"-BACKPRESSURE shard queue full, retry\r\n",
          "bad": b":1\r\n"}  # fmt: skip
+SEARCH = {"ok": b"*4\r\n$1\r\n2\r\n,0.9\r\n$1\r\n1\r\n,0.5\r\n",
+          "refused": b"-ERR index busy\r\n", "bad": b":1\r\n"}  # fmt: skip
 OPENED_U64 = run(open_collection("docs", cfg(), "u64", polls=1), FakeServer())
+OPENED_STR = run(open_collection("docs", cfg(), "string", polls=1), DataServer())
+STR_KEYS = Collection(DataServer(), OPENED_STR)._keys  # type: ignore[arg-type]
 
 
 def vec(p: int) -> list[float]:
@@ -42,6 +51,14 @@ def vec(p: int) -> list[float]:
 
 def f32(xs: list[float]) -> bytes:
     return struct.pack(f"<{len(xs)}f", *xs)
+
+
+def bulk(b: bytes) -> bytes:
+    return b"$%d\r\n%s\r\n" % (len(b), b)
+
+
+def vset_size(key: int) -> int:
+    return len(RespClient._encode([b"SKEG.VSET", b"docs", b"%d" % key, f32(vec(0))]))
 
 
 class Clock:
@@ -79,36 +96,79 @@ def shape(o: object) -> str:
         return "written"
     if isinstance(o, Refused):
         if o.stage == "input":
-            return "invalid"
+            return "big" if "max_bytes" in o.reason else "invalid"
         return "notsent" if o.reason.startswith("not sent") else "refused"
     assert isinstance(o, Unknown), o
     return "unknown"
+
+
+def search_shape(o: object) -> str:
+    for cls, name in ((OutcomeUnknown, "lost"), (ProtocolError, "bad"),
+                      (ServerError, "refused"), (ValueError, "invalid"),
+                      (NotSent, "notsent"), (Unresolved, "unresolved")):  # fmt: skip
+        if isinstance(o, cls):
+            return name
+    assert o == [Match("b", 2, 0.9), Match("a", 1, 0.5)], o  # nothing dropped
+    return "matches"
 
 
 STOPS = {"deadline": "deadline", "input": "input", "identity": "login",
          "reply lost": "lost"}  # fmt: skip
 
 
-def replay(kinds: tuple[str, ...], cap: int, ev: dict[str, int]) -> None:
-    t = model_run(kinds, cap, **ev)
-    check(t, cap)
-    stream = b""
-    answered = 0
-    for w in t.windows:
-        if not w:
+def wire(t: object, keys: object) -> tuple[bytes, list[list[bytes]]]:
+    """The peer's reply stream and the commands it must receive, per op."""
+    stream, want = b"", []
+    for e, ok in zip(t.wire, t.answered):  # type: ignore[attr-defined]
+        kind, p = e[0], e[1] if len(e) > 1 else None
+        i = t.ids.get(p, 1)  # type: ignore[attr-defined]  # missing only if unanswered
+        ext = EXTS[p].encode() if t.mode == "string" and p is not None else b""  # type: ignore[attr-defined]
+        if kind == "hello":
             stream += HELLO
-        for p in w:
-            if ev.get("replies") is None or answered < ev["replies"]:
-                stream += REPLY[kinds[p]]
-                answered += 1
+            want.append([b"HELLO"])
+            continue
+        if kind == "map":
+            step = e[2]
+            if step == "get":
+                cmd, reply = [b"GET", keys.forward(ext)], b"_\r\n"
+            elif step == "known":
+                cmd, reply = [b"GET", keys.forward(ext)], bulk(encode_forward(i, ext))
+            elif step == "elect":
+                cmd, reply = [b"INCR", keys.election(ext)], b":1\r\n"
+            elif step == "count":
+                cmd, reply = [b"INCR", keys.counter], b":%d\r\n" % i
+            elif step == "rev":
+                cmd, reply = [b"SET", keys.reverse(i), encode_reverse(ext)], b"+OK\r\n"
+            else:
+                cmd, reply = [b"SET", keys.forward(ext), encode_forward(i, ext)], b"+OK\r\n"
+        elif kind == "res":
+            hit = HIT_EXTS[e[2]].encode()
+            cmd, reply = [b"GET", keys.reverse(2 - e[2])], bulk(encode_reverse(hit))
+        elif t.mode == "search":  # type: ignore[attr-defined]
+            cmd = _vsearch_parts("docs", f32(vec(p)), HITS, 0, False, None)
+            reply = SEARCH[t.kinds[p]]  # type: ignore[attr-defined]
+        else:
+            key = KEYS[p] if t.mode == "u64" else i  # type: ignore[attr-defined]
+            cmd = [b"SKEG.VSET", b"docs", b"%d" % key, f32(vec(p))]
+            reply = REPLY[t.kinds[p]]  # type: ignore[attr-defined]
+        want.append(cmd)
+        stream += reply if ok else b""
+    return stream, want
+
+
+def replay(mode: str, kinds: tuple[str, ...], cap: int, ev: dict[str, int]) -> None:
+    t = model_run(kinds, cap, mode=mode, exts=EXTS, **ev)
+    check(t, cap)
+    opened = OPENED_U64 if mode == "u64" else OPENED_STR
+    stream, want = wire(t, STR_KEYS)
     p = Peer(stream)
     if ev.get("replies") is not None:
         p.theirs.shutdown(socket.SHUT_WR)
     view = LoginBefore(p, ev.get("login_before"))
-    c = Collection(view, OPENED_U64, clock=Clock(ev.get("late_at")))  # type: ignore[arg-type]
+    c = Collection(view, opened, polls=1, clock=Clock(ev.get("late_at")))  # type: ignore[arg-type]
     pulled = 0
 
-    def items() -> Iterator[tuple[int, list[float]]]:
+    def items() -> Iterator[object]:
         nonlocal pulled
         for q, k in enumerate((*kinds, "end")):
             pulled += 1
@@ -116,27 +176,44 @@ def replay(kinds: tuple[str, ...], cap: int, ev: dict[str, int]) -> None:
                 raise RuntimeError("source failed")
             if k == "end":
                 return
-            yield KEYS[q], ([1.0] if k == "invalid" else vec(q))
+            v = [1.0] if k == "invalid" else vec(q)
+            if mode == "search":
+                yield v
+            elif mode == "string":
+                yield EXTS[q], v
+            else:
+                yield (10 if k == "big" else KEYS[q]), v
 
-    b = c.add_many(items(), window=cap, deadline=0.5)
-    assert [shape(o) for o in b.results] == t.results, (kinds, cap, ev)
+    if mode == "search":
+        b = c.search_many(items(), k=HITS, window=cap, deadline=0.5)
+        got = [search_shape(o) for o in b.results]
+    else:
+        # cap 1 sets the byte bound at the exact size of a VSET of a
+        # one-digit id: those fit exactly, key 10 is one byte over
+        mb = vset_size(7) if cap == 1 and mode == "u64" else 4 * 1024 * 1024
+        b = c.add_many(items(), window=cap, max_bytes=mb, deadline=0.5)
+        got = [shape(o) for o in b.results]
+    assert got == t.results, (mode, kinds, cap, ev, b)
     stop = None if b.stopped is None else STOPS[b.stopped.split(":")[0]]
-    assert (stop, b.stopped_at) == (t.stopped, t.stopped_at), (kinds, cap, ev, b)
+    assert (stop, b.stopped_at) == (t.stopped, t.stopped_at), (mode, kinds, cap, ev, b)
     assert pulled == t.taken + t.at_end  # the call that raised or ended counts
-    sent = [x for x in p.sent() if x[0] != b"HELLO"]
-    want = [[b"SKEG.VSET", b"docs", str(KEYS[q]).encode(), f32(vec(q))] for q in t.sent]
-    assert sent == want, (kinds, cap, ev)
-    for q, o in enumerate(b.results):
-        if not isinstance(o, Refused) or o.stage != "input":
-            assert o.id == KEYS[q]  # type: ignore[union-attr]
+    sent = [x[:1] if x[0] == b"HELLO" else x for x in p.sent()]
+    assert sent == want, (mode, kinds, cap, ev)
+    if mode != "search":
+        for q, o in enumerate(b.results):
+            if not isinstance(o, Refused) or o.stage != "input":
+                key = KEYS[q] if mode == "u64" else t.ids.get(q)
+                assert o.id == key, (mode, kinds, cap, ev, b)  # type: ignore[union-attr]
 
 
-def events(n: int) -> Iterator[dict[str, int]]:
+def events(t: object, n: int) -> Iterator[dict[str, int]]:
+    """No event, each one, and each pair of different kinds; the deadline
+    and stream cuts range over the checks and replies of the clean run."""
     one = (
         [("raise_at", i) for i in range(n + 1)]
-        + [("login_before", i) for i in range(n)]
-        + [("late_at", i) for i in range(2 * n + 1)]
-        + [("replies", i) for i in range(n)]
+        + [("login_before", i) for i in range(t.calls)]  # type: ignore[attr-defined]
+        + [("late_at", i) for i in range(t.checks)]  # type: ignore[attr-defined]
+        + [("replies", i) for i in range(sum(t.answered))]  # type: ignore[attr-defined]
     )
     yield {}
     for e in one:
@@ -146,17 +223,35 @@ def events(n: int) -> Iterator[dict[str, int]]:
             yield dict([a, b])
 
 
-def test_every_model_trace_replays_against_add_many() -> None:
+SPACES = {
+    "u64": [(k, cap) for cap in (1, 2)
+            for k in itertools.product(KINDS if cap == 1 else KINDS[:4], repeat=3)],
+    "string": [(k, cap) for cap in (1, 2) for k in itertools.product(KINDS[:4], repeat=3)],
+    "search": [(k, cap) for cap in (1, 2) for k in itertools.product(KINDS[:4], repeat=3)],
+}  # fmt: skip
+WANT = {
+    "u64": {"written", "refused", "unknown", "invalid", "big", "notsent"},
+    "string": {"written", "refused", "unknown", "invalid", "notsent"},
+    "search": {"matches", "refused", "bad", "invalid", "notsent", "unresolved", "lost"},
+}
+
+
+@pytest.mark.parametrize("mode", ["u64", "string", "search"])
+def test_every_model_trace_replays_against_the_code(mode: str) -> None:
     n = 0
     stops: set[str | None] = set()
-    for kinds in itertools.product(KINDS, repeat=3):
-        for cap in (1, 2):
-            for ev in events(3):
-                replay(kinds, cap, ev)
-                stops.add(model_run(kinds, cap, **ev).stopped)
-                n += 1
+    seen: set[str] = set()
+    for kinds, cap in SPACES[mode]:
+        clean = model_run(kinds, cap, mode=mode, exts=EXTS)
+        for ev in events(clean, len(kinds)):
+            replay(mode, kinds, cap, ev)
+            t = model_run(kinds, cap, mode=mode, exts=EXTS, **ev)
+            stops.add(t.stopped)
+            seen.update(t.results)
+            n += 1
     assert stops == {None, "deadline", "input", "login", "lost"}
-    assert n > 10_000, n
+    assert seen == WANT[mode], seen
+    print(f"{mode}: {n} traces")
 
 
 def test_the_model_checks_bite() -> None:
@@ -165,9 +260,21 @@ def test_the_model_checks_bite() -> None:
     with pytest.raises(AssertionError):
         check(t, 2)
     t = model_run(("ok", "ok", "ok"), 1)
-    t.sent.append(0)  # sent twice
+    t.sent.append(0)
+    t.wire.append(("send", 0))  # sent twice
     with pytest.raises(AssertionError):
         check(t, 1)
+    t = model_run(("ok",), 1, mode="string", exts=EXTS, late_at=3)  # before count
+    assert t.results == ["unknown"]
+    t.results[0] = "notsent"  # a partial mapping called not sent
+    with pytest.raises(AssertionError):
+        check(t, 1)
+    t = model_run(("ok", "ok"), 2, mode="search", late_at=5)  # 2nd query's 1st GET
+    assert t.results == ["matches", "unresolved"]
+    t.results[1] = "notsent"  # an answered query called not sent
+    with pytest.raises(AssertionError):
+        check(t, 2)
+    assert len(MAP_NEW) == 5
 
 
 # ── windows and input ────────────────────────────────────────────────
@@ -286,11 +393,12 @@ def test_a_lost_mapping_reply_stops_and_the_mapped_window_is_not_sent() -> None:
 
 def test_the_deadline_stops_a_loser_polling_for_a_mapping() -> None:
     s = PipeServer()
-    c = str_coll(s, polls=1000, clock=Clock(late_at=3))
+    c = str_coll(s, polls=1000, clock=Clock(late_at=4))  # take, GET, INCR, poll
     k = c._keys
     s.data[k.election(b"x")] = b"1"  # someone else won, never published
     b = c.add_many([("x", vec(0)), ("y", vec(1))], deadline=0.5)
-    assert b.results == [Refused(b.results[0].reason, stage="mapping")]  # type: ignore[union-attr]
+    # its own election INCR went out: an effect, so not "not sent"
+    assert b.results == [Unknown(b.results[0].reason, stage="mapping")]  # type: ignore[union-attr]
     assert b.stopped == "deadline" and b.stopped_at == 0
     polls = [op for op in s.ops if op == ("get", k.forward(b"x"))]
     assert len(polls) == 2  # the forward read and one poll: not 1000
@@ -396,7 +504,7 @@ def test_search_many_resolves_per_query_and_a_failure_stays_its_own() -> None:
     assert b.stopped is None
 
 
-def test_a_lost_resolution_stops_and_later_queries_are_not_sent() -> None:
+def test_a_lost_resolution_stops_and_later_answers_are_unresolved() -> None:
     s = PipeServer()
     c = str_coll(s)
     c.add_many([("a", vec(0))])
@@ -415,7 +523,7 @@ def test_a_lost_resolution_stops_and_later_queries_are_not_sent() -> None:
     b = c.search_many([vec(0)] * 4, k=1, window=3)
     assert b.results[0] == [Match("a", 1, 0.5)]
     assert isinstance(b.results[1], OutcomeUnknown)
-    assert isinstance(b.results[2], NotSent)
+    assert isinstance(b.results[2], Unresolved)  # its VSEARCH was answered
     assert (len(b.results), b.stopped_at) == (3, 1)
 
 
@@ -425,6 +533,150 @@ def test_search_many_more_hits_than_k_is_that_querys_error() -> None:
     s.hits = [(1, 0.5), (2, 0.4)]
     b = c.search_many([vec(0)], k=1)
     assert isinstance(b.results[0], ProtocolError)
+
+
+def test_an_answered_window_cut_in_resolution_is_unresolved_not_unsent() -> None:
+    # all three VSEARCH answered, q0 resolved, then q1's first GET is cut
+    rev = [bulk(encode_reverse(e.encode())) for e in HIT_EXTS]
+    p = Peer(SEARCH["ok"] * 3, *rev)
+    p.theirs.shutdown(socket.SHUT_WR)
+    c = Collection(p.client.bound(), OPENED_STR)  # type: ignore[arg-type]
+    b = c.search_many([vec(0)] * 3, k=HITS, window=3)
+    assert search_shape(b.results[0]) == "matches"
+    assert isinstance(b.results[1], OutcomeUnknown)
+    assert isinstance(b.results[2], Unresolved) and not isinstance(b.results[2], NotSent)
+    assert b.stopped_at == 1 and b.stopped.startswith("reply lost")  # type: ignore[union-attr]
+    assert [x[0] for x in p.sent()] == [b"SKEG.VSEARCH"] * 3 + [b"GET"] * 3
+
+
+def test_queries_never_sent_stay_not_sent() -> None:
+    p = Peer()
+    c = Collection(p.client.bound(), OPENED_STR, clock=Clock(late_at=2))  # type: ignore[arg-type]
+    b = c.search_many([vec(0)] * 2, k=HITS, window=2, deadline=0.5)
+    assert all(isinstance(r, NotSent) for r in b.results)  # the check before send
+    assert p.sent() == []
+
+
+# ── the deadline inside the mapping ──────────────────────────────────
+
+
+class SlowOps:
+    """A view whose op number `n` (GET, INCR, SET) ends past the deadline."""
+
+    def __init__(self, view: object, clock: list[float], n: int) -> None:
+        self.view, self.clock, self.n, self.ops = view, clock, n, 0
+
+    def __getattr__(self, name: str) -> object:
+        fn = getattr(self.view, name)
+        if name not in ("get", "incr", "set"):
+            return fn
+
+        def timed(*a: object) -> object:
+            out = fn(*a)
+            if self.ops == self.n:
+                self.clock[0] = 1.0
+            self.ops += 1
+            return out
+
+        return timed
+
+
+def slow_add(n: int, *replies: bytes) -> tuple[Batch, Peer]:
+    p = Peer(*replies)
+    now = [0.0]
+    view = SlowOps(p.client.bound(), now, n)
+    c = Collection(view, OPENED_STR, polls=1, clock=lambda: now[0])  # type: ignore[arg-type]
+    return c.add_many([("a", vec(0)), ("b", vec(1))], deadline=0.5), p
+
+
+def test_a_get_ending_past_the_deadline_sends_no_write() -> None:
+    b, p = slow_add(0, b"_\r\n")  # the forward GET ends late
+    assert b.results == [Refused("not sent: deadline", stage="mapping")]
+    assert b.stopped == "deadline" and b.stopped_at == 0
+    assert [x[0] for x in p.sent()] == [b"GET"]  # no INCR
+
+
+def test_a_deadline_after_the_election_keeps_its_effects() -> None:
+    b, p = slow_add(1, b"_\r\n", b":1\r\n")  # the election INCR ends late
+    assert b.results == [Unknown(b.results[0].reason, stage="mapping")]  # type: ignore[union-attr]
+    assert "1 mapping writes" in b.results[0].reason  # type: ignore[union-attr]
+    assert [x[0] for x in p.sent()] == [b"GET", b"INCR"]  # no counter INCR
+    b, p = slow_add(2, b"_\r\n", b":1\r\n", b":7\r\n")  # the counter ends late
+    assert b.results == [Unknown(b.results[0].reason, id=7, stage="mapping")]  # type: ignore[union-attr]
+    assert [x[0] for x in p.sent()] == [b"GET", b"INCR", b"INCR"]  # no SET
+
+
+def test_add_reports_the_counted_id_when_its_mapping_fails_later() -> None:
+    p = Peer(b"_\r\n", b":1\r\n", b":7\r\n", b"-ERR shard unavailable\r\n")
+    c = Collection(p.client.bound(), OPENED_STR, polls=1)  # type: ignore[arg-type]
+    assert c.add("a", vec(0)) == Unknown("ERR shard unavailable", id=7, stage="mapping")
+
+
+# ── the byte bound ───────────────────────────────────────────────────
+
+
+class Spy:
+    def __init__(self, view: object) -> None:
+        self.view, self.bounds = view, []
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.view, name)
+
+    def pipeline(self, cmds: list[list[bytes]], **kw: object) -> list[object]:
+        self.bounds.append((sum(map(len, map(RespClient._encode, cmds))), kw))
+        return self.view.pipeline(cmds, **kw)  # type: ignore[no-any-return]
+
+
+def test_an_item_over_max_bytes_is_refused_at_its_position() -> None:
+    exact = vset_size(7)
+    p = Peer(b"+OK\r\n" * 2)
+    spy = Spy(p.client.bound())
+    c = Collection(spy, OPENED_U64)  # type: ignore[arg-type]
+    b = c.add_many([(7, vec(0)), (10, vec(1)), (0, vec(2))], max_bytes=exact)
+    assert [shape(o) for o in b.results] == ["written", "big", "written"]
+    assert b.stopped is None
+    assert [x[2] for x in p.sent()] == [b"7", b"0"]  # exact fits, one over never sent
+    assert all(n <= exact and kw["max_bytes"] == exact for n, kw in spy.bounds)
+    bound = 3 * exact - 1  # two items a window, their sum below the bound
+    p = Peer(b"+OK\r\n" * 2)
+    spy = Spy(p.client.bound())
+    c = Collection(spy, OPENED_U64)  # type: ignore[arg-type]
+    c.add_many([(7, vec(0)), (0, vec(1))], max_bytes=bound)
+    assert [(n, kw["max_bytes"]) for n, kw in spy.bounds] == [(2 * exact, bound)]
+
+
+def test_a_bound_below_any_command_refuses_each_item_and_sends_nothing() -> None:
+    p = Peer()
+    c = Collection(p.client.bound(), OPENED_U64)  # type: ignore[arg-type]
+    b = c.add_many([(7, vec(0)), (0, vec(1))], max_bytes=vset_size(7) - 1)
+    assert [shape(o) for o in b.results] == ["big", "big"] and b.stopped is None
+    g = c.get_many([7, 0], max_bytes=10)
+    assert all(isinstance(r, ValueError) for r in g.results)
+    assert p.sent() == []
+
+
+def test_string_items_are_sized_for_the_largest_id_before_any_mapping() -> None:
+    from skeg._collection_keys import ID_MAX
+
+    largest = vset_size(ID_MAX)
+    p = Peer()
+    c = Collection(p.client.bound(), OPENED_STR, polls=1)  # type: ignore[arg-type]
+    b = c.add_many([("a", vec(0))], max_bytes=largest - 1)
+    assert [shape(o) for o in b.results] == ["big"]
+    assert p.sent() == []  # no GET, no election
+    p = Peer(b"_\r\n", b":1\r\n", b":1\r\n", b"+OK\r\n" * 3)
+    c = Collection(p.client.bound(), OPENED_STR, polls=1)  # type: ignore[arg-type]
+    assert c.add_many([("a", vec(0))], max_bytes=largest).results == [Written(id=1)]
+
+
+def test_a_query_over_max_bytes_is_that_querys_error() -> None:
+    size = len(RespClient._encode(_vsearch_parts("docs", f32(vec(0)), 1, 0, False, None)))
+    c = Collection(Peer().client.bound(), OPENED_U64)  # type: ignore[arg-type]
+    b = c.search_many([vec(0)], k=1, max_bytes=size - 1)
+    assert isinstance(b.results[0], ValueError) and b.stopped is None
+    p = Peer(b"*0\r\n")
+    c = Collection(p.client.bound(), OPENED_U64)  # type: ignore[arg-type]
+    assert c.search_many([vec(0)], k=1, max_bytes=size).results == [[]]
 
 
 # ── live ─────────────────────────────────────────────────────────────
