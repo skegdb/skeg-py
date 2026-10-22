@@ -1,79 +1,197 @@
-"""The open model: same-name rebuild is unsafe while an old opener lives."""
+"""The open model: properties on every trace, every trace replayed against
+`skeg._open`, and two reproduced limits of a same-name rebuild.
+
+The limits are kept as counterexamples, not counted as properties met:
+they hold until the engine offers fencing or generations (E-GEN).
+"""
 
 from __future__ import annotations
 
-from open_model import (
-    Opener,
-    Trace,
-    World,
-    _open_step,
-    consistent,
-    descriptor_hazard,
-    drop,
-    explore,
+import pytest
+
+from collection_fake import FakeServer, cfg, info_for
+from open_model import Trace, descriptor_hazard, explore
+from skeg._collection_keys import NameKeys
+from skeg._descriptor import Descriptor, decode, encode
+from skeg._open import open_collection
+from skeg.errors import (
+    ConfigMismatch,
+    IncompleteCollection,
+    OutcomeUnknown,
+    ServerError,
+    StaleDescriptor,
+    UnmanagedIndex,
 )
 
 POLLS = 1
+K = NameKeys("docs")
+
+# name: (requested configs, faults at most, drops, late effects)
+CASES = {
+    "same config": ([1, 1], 2, 0, False),
+    "different configs": ([1, 2], 1, 0, False),
+}
+LIMITS = {
+    "rebuild": ([1, 1], 0, 1, False),
+    "late effect": ([1, 1], 0, 1, True),
+}
 
 
-def run_choices(choices: list[str], openers: int) -> Trace:
-    w, os = World(), [Opener() for _ in range(openers)]
-    for c in choices:
-        if c == "drop":
-            w = drop(w)
+def replay(cfgs: list[int], t: Trace) -> tuple[list[object], FakeServer]:
+    s = FakeServer()
+    ms = [open_collection("docs", cfg(dim=4 * c), "string", polls=POLLS) for c in cfgs]
+    pending = [next(m) for m in ms]
+    out: list[object] = [None] * len(cfgs)
+    late: list[tuple[bytes, bytes]] = []
+    for who, mode in t.choices:
+        if who == "drop":
+            s.drop("docs")
+            s.data.pop(K.init, None)
+            s.data.pop(K.descriptor, None)
             continue
-        i = int(c[1 : c.index(":")])
-        assert os[i].step == c[c.index(":") + 1 :], (c, os[i])
-        w, os[i] = _open_step(w, os[i], POLLS)
-    return Trace(choices, [o.outcome for o in os], w)
+        if who == "apply":
+            key, value = late.pop(0)
+            s.data[key] = value
+            continue
+        i = int(who)  # type: ignore[call-overload]
+        op = pending[i]
+        if mode == "deliver":
+            late.append((op.key, op.value))  # type: ignore[attr-defined]
+            out[i] = ("closed", 0)
+            continue
+        exc: Exception | None = None
+        reply: object = None
+        if mode == "before":
+            exc = ServerError("ERR refused")
+        else:
+            try:
+                reply = op.do(s)
+            except Exception as e:  # noqa: BLE001 - the server's own refusal
+                exc = e
+            if mode == "after":
+                exc = OutcomeUnknown("reply lost")
+        try:
+            pending[i] = ms[i].throw(exc) if exc else ms[i].send(reply)
+        except StopIteration as e:
+            out[i] = ("ok", int(e.value.descriptor.incarnation[3:]))
+        except ConfigMismatch:
+            out[i] = ("mismatch", 0)
+        except StaleDescriptor:
+            out[i] = ("stale", 0)
+        except IncompleteCollection:
+            out[i] = ("incomplete", 0)
+        except UnmanagedIndex:
+            out[i] = ("unmanaged", 0)
+        except (ServerError, OutcomeUnknown):
+            out[i] = ("error", 0)
+    return out, s
 
 
-def test_without_a_drop_every_open_is_consistent() -> None:
-    # Two openers; three run past a minute and add no new step kind.
-    traces = list(explore(2, polls=POLLS, drops=0))
-    assert len(traces) > 50
-    assert all(consistent(t) for t in traces)
+def same_state(t: Trace, s: FakeServer) -> None:
+    w = t.world
+    info = s.indexes.get("docs")
+    got = None if info is None else (int(info.incarnation[3:]), info.dim // 4)
+    assert got == w.index
+    assert int(s.data.get(K.init, b"0")) == w.init
+    raw = s.data.get(K.descriptor)
+    d = None if raw is None else decode(raw)
+    assert (None if d is None else (int(d.incarnation[3:]), d.dim // 4)) == w.descriptor
 
 
-def test_the_paused_old_opener_overwrites_the_descriptor_after_a_rebuild() -> None:
-    # o0 creates inc 1 and reads INFO, then pauses before SET descriptor.
-    # The index is dropped (with E-CLEAN) and o1 opens afresh: inc 2.
-    # o0 resumes and its unconditional SET names the dead incarnation.
-    t = run_choices(
-        ["o0:desc", "o0:init", "o0:unmanaged", "o0:elect", "o0:create", "o0:info",
-         "drop",
-         "o1:desc", "o1:init", "o1:unmanaged", "o1:elect", "o1:create", "o1:info",
-         "o1:set",
-         "o0:set"],
-        2,
-    )  # fmt: skip
+def properties(cfgs: list[int], t: Trace) -> None:
+    w = t.world
+    for c, o in zip(cfgs, t.outcomes):
+        if o and o[0] == "ok":
+            # it holds the live, published incarnation of its own config
+            assert w.index == (o[1], c) and w.descriptor == w.index
+    assert w.next_inc <= 2  # one initialiser created, at most once
+    assert not descriptor_hazard(t)
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_every_trace_holds_the_properties_and_replays(name: str) -> None:
+    cfgs, faults, drops, late = CASES[name]
+    n = 0
+    for t in explore(cfgs, polls=POLLS, faults=faults, drops=drops, late=late):
+        properties(cfgs, t)
+        out, s = replay(cfgs, t)
+        assert out == t.outcomes, t.choices
+        same_state(t, s)
+        n += 1
+    assert n > 100, n
+
+
+def test_without_faults_and_one_config_nobody_errs() -> None:
+    for t in explore([1, 1], polls=POLLS, faults=0):
+        assert all(o and o[0] in ("ok", "incomplete") for o in t.outcomes)
+        assert any(o and o[0] == "ok" for o in t.outcomes)
+
+
+def test_with_two_configs_the_loser_is_a_mismatch_or_waits_out() -> None:
+    for t in explore([1, 2], polls=POLLS, faults=0):
+        kinds = sorted(o[0] for o in t.outcomes if o)
+        assert kinds in (["mismatch", "ok"], ["incomplete", "ok"]), t.choices
+
+
+# ── reproduced limits (not properties) ───────────────────────────────
+
+
+@pytest.mark.parametrize("name", LIMITS)
+def test_limits_replay_too(name: str) -> None:
+    cfgs, faults, drops, late = LIMITS[name]
+    n = 0
+    for t in explore(cfgs, polls=POLLS, faults=faults, drops=drops, late=late):
+        out, s = replay(cfgs, t)
+        assert out == t.outcomes, t.choices
+        same_state(t, s)
+        n += 1
+    assert n > 100, n
+
+
+def test_limit_a_paused_opener_overwrites_the_descriptor_after_a_rebuild() -> None:
+    # o0 reads INFO after creating, the index is dropped, o1 opens afresh,
+    # then o0's SET lands.
+    want = [(0, None)] * 7 + [("drop", None)] + [(1, None)] * 8 + [(0, None)]
+    t = next(
+        t for t in explore([1, 1], polls=POLLS, faults=0, drops=1) if t.choices == want
+    )
+    assert descriptor_hazard(t)
     assert t.outcomes == [("ok", 1), ("ok", 2)]
-    assert (t.world.index, t.world.descriptor) == (2, 1)
-    assert not consistent(t) and descriptor_hazard(t)
+    assert (t.world.index, t.world.descriptor) == ((2, 1), (1, 1))
+    out, s = replay([1, 1], t)
+    assert out == t.outcomes
+    same_state(t, s)
 
 
-def test_the_exploration_finds_that_trace_itself() -> None:
-    traces = list(explore(2, polls=POLLS, drops=1))
-    hazards = [t for t in traces if descriptor_hazard(t)]
-    assert hazards
-    # every hazard has a SET descriptor after the drop by an opener that
-    # captured its incarnation before it
-    for t in hazards:
-        d = t.choices.index("drop")
-        assert any(c.endswith(":set") for c in t.choices[d:])
-    assert not any(descriptor_hazard(t) for t in explore(2, polls=POLLS, drops=0))
+def test_limit_a_closed_connection_still_lands_its_admitted_set() -> None:
+    # o0 delivers its SET and its connection closes before the DROP; the
+    # server applies it after o1 opened incarnation 2.
+    t = next(
+        t
+        for t in explore([1, 1], polls=POLLS, faults=0, drops=1, late=True)
+        if descriptor_hazard(t)
+        and t.outcomes[0] == ("closed", 0)
+        and t.choices.index((0, "deliver")) < t.choices.index(("drop", None))
+    )
+    assert t.choices.index(("drop", None)) < t.choices.index(("apply", None))
+    assert t.outcomes[1] == ("ok", 2)
+    assert (t.world.index, t.world.descriptor) == ((2, 1), (1, 1))
+    out, s = replay([1, 1], t)
+    assert out == t.outcomes
+    same_state(t, s)
 
 
-def test_a_later_opener_refuses_the_stale_descriptor_but_cannot_heal_it() -> None:
-    t = run_choices(
-        ["o0:desc", "o0:init", "o0:unmanaged", "o0:elect", "o0:create", "o0:info",
-         "drop",
-         "o1:desc", "o1:init", "o1:unmanaged", "o1:elect", "o1:create", "o1:info",
-         "o1:set", "o0:set"],
-        2,
-    )  # fmt: skip
-    w, o = t.world, Opener()
-    while o.step != "done":
-        w, o = _open_step(w, o, POLLS)
-    assert o.outcome == ("stale", 0)
-    assert w == t.world  # it writes nothing: no repair without fencing
+def test_a_later_opener_refuses_the_stale_descriptor_and_writes_nothing() -> None:
+    s = FakeServer()
+    s.indexes["docs"] = info_for("docs", 4, "inc2")
+    stale = Descriptor("docs", "docs", "inc1", 4, "tq2", "disk", "durable", 64,
+                       "cosine", "string", "m")  # fmt: skip
+    s.data[K.descriptor] = encode(stale)
+    s.data[K.init] = b"1"
+    before = dict(s.data)
+    m = open_collection("docs", cfg(), "string", polls=POLLS)
+    op = next(m)
+    with pytest.raises(StaleDescriptor):
+        while True:
+            op = m.send(op.do(s))
+    assert s.data == before

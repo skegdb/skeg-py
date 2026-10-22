@@ -31,13 +31,20 @@ def _h(b: bytes) -> bytes:
     return hashlib.sha256(b).hexdigest().encode()
 
 
-class Keys:
-    """The keys of one collection incarnation."""
+class NameKeys:
+    """The keys of a collection name, shared by all its incarnations."""
 
-    def __init__(self, name: str, incarnation: str) -> None:
+    def __init__(self, name: str) -> None:
         self.prefix = PREFIX + _h(name.encode()) + b"/"
         self.descriptor = self.prefix + b"d"
         self.init = self.prefix + b"i"
+
+
+class Keys(NameKeys):
+    """The keys of one collection incarnation."""
+
+    def __init__(self, name: str, incarnation: str) -> None:
+        super().__init__(name)
         self._ns = self.prefix + _h(incarnation.encode()) + b"/"
         self.counter = self._ns + b"c"
 

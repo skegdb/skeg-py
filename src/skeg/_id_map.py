@@ -2,7 +2,7 @@
 
 Each machine is a generator that yields the store operation it needs
 (`Get`, `Incr`, `Set`) and receives its reply; `run` drives one against a
-store with `get`/`incr`/`set` (a `RespClient`). Tests step two machines by
+store (a `RespClient` or its `bound()` view): each op knows its command. Tests step two machines by
 hand to interleave them.
 
 `assign(ext)`, one row per step:
@@ -34,7 +34,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from ._collection_keys import ID_MAX, Keys, decode_forward, decode_reverse
 from ._collection_keys import encode_forward, encode_reverse
@@ -43,15 +43,27 @@ from .errors import IdSpaceExhausted, MappingCorrupt, MappingIncomplete, ServerE
 OVERFLOW = "ERR increment or decrement would overflow"
 
 
+class Store(Protocol):
+    def get(self, key: bytes) -> bytes | None: ...
+    def set(self, key: bytes, value: bytes) -> None: ...
+    def incr(self, key: bytes) -> int: ...
+
+
 @dataclass(frozen=True)
 class Get:
     key: bytes
     wait: bool = False  # the runner sleeps first
 
+    def do(self, store: Store) -> object:
+        return store.get(self.key)
+
 
 @dataclass(frozen=True)
 class Incr:
     key: bytes
+
+    def do(self, store: Store) -> object:
+        return store.incr(self.key)
 
 
 @dataclass(frozen=True)
@@ -59,15 +71,16 @@ class Set:
     key: bytes
     value: bytes
 
+    def do(self, store: Store) -> object:
+        store.set(self.key, self.value)
+        return None
 
-Op = Get | Incr | Set
+
+class Op(Protocol):
+    def do(self, store: Any) -> object: ...
+
+
 Machine = Generator[Op, object, object]
-
-
-class Store(Protocol):
-    def get(self, key: bytes) -> bytes | None: ...
-    def set(self, key: bytes, value: bytes) -> None: ...
-    def incr(self, key: bytes) -> int: ...
 
 
 def _count(n: object, what: str) -> int:
@@ -121,7 +134,7 @@ def resolve(keys: Keys, i: int) -> Machine:
 
 def run(
     machine: Machine,
-    store: Store,
+    store: Any,
     *,
     interval: float = 0.05,
     sleep: Callable[[float], None] = time.sleep,
@@ -129,15 +142,9 @@ def run(
     op = next(machine)
     while True:
         try:
-            if isinstance(op, Get):
-                if op.wait:
-                    sleep(interval)
-                reply = store.get(op.key)
-            elif isinstance(op, Incr):
-                reply = store.incr(op.key)
-            else:
-                store.set(op.key, op.value)
-                reply = None
+            if isinstance(op, Get) and op.wait:
+                sleep(interval)
+            reply = op.do(store)
         except Exception as e:  # the machine decides what an error means
             try:
                 op = machine.throw(e)
