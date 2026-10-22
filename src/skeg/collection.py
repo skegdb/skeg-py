@@ -9,6 +9,18 @@ Each write reports one outcome:
 - `Unknown`: anything else, a lost reply included. The write may have been
   applied, and it is never retried here.
 
+Every outcome carries the numeric id when one is mapped. With string ids,
+`stage` says where an add stopped: "mapping" (the id map) or "vector"
+(VSET). A `Refused` vector with an id means the mapping exists and stays;
+only the vector was not written. An error inside the mapping is `Unknown`
+unless the mapper itself refused: `MappingIncomplete` (an earlier writer
+never finished) or `IdSpaceExhausted`, which are `Refused` at "mapping".
+Mappings are never deleted: a delete removes the vector, and adding the
+same external id again takes its old number back.
+
+`NotDurable` (applied, not durable) is in the contract but not here: the
+pinned server has no such reply, and an unknown reply stays `Unknown`.
+
 A retry of the same bytes on the same id is the caller's choice. It
 restores those bytes, and can overwrite a newer write by someone else.
 Nothing here protects against a concurrent DROP and re-create of the index
@@ -19,13 +31,17 @@ from __future__ import annotations
 
 import math
 import struct
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from ._id_map import run
+from ._collection_keys import Keys, check_ext
+from ._id_map import assign, lookup, run
 from ._open import Opened, open_collection
 from .config import IndexConfig
 from .errors import (
+    IdSpaceExhausted,
+    MappingIncomplete,
     NotConnected,
     ProtocolError,
     ServerError,
@@ -36,17 +52,22 @@ from .resp import Bound, RespClient
 
 @dataclass(frozen=True)
 class Written:
-    existed: bool | None = None  # delete only: was the id there
+    existed: bool | None = None  # delete only: was the vector there
+    id: int | None = None
 
 
 @dataclass(frozen=True)
 class Refused:
     reason: str
+    id: int | None = None
+    stage: str = "vector"
 
 
 @dataclass(frozen=True)
 class Unknown:
     reason: str
+    id: int | None = None
+    stage: str = "vector"
 
 
 Outcome = Written | Refused | Unknown
@@ -89,24 +110,41 @@ def _refused_before_write(command: str, message: str) -> bool:
     return rest.startswith(_REFUSED_BY[command])
 
 
-def _outcome(command: str, e: Exception) -> Outcome:
+def _outcome(command: str, e: Exception, i: int | None) -> Outcome:
     if isinstance(e, NotConnected):
-        return Refused(f"not sent: {e}")
+        return Refused(f"not sent: {e}", id=i)
     if isinstance(e, ServerError) and _refused_before_write(command, e.message):
-        return Refused(e.message)
-    return Unknown(str(e))
+        return Refused(e.message, id=i)
+    return Unknown(str(e), id=i)
+
+
+def _mapping_outcome(e: Exception) -> Outcome:
+    if isinstance(e, (MappingIncomplete, IdSpaceExhausted)):
+        return Refused(str(e), stage="mapping")
+    return Unknown(str(e), stage="mapping")
 
 
 class Collection:
     """Use `Collection.open`. Every command goes through the bound view, so
     after a login on the same connection the handle sends nothing."""
 
-    def __init__(self, view: Bound, opened: Opened) -> None:
+    def __init__(
+        self,
+        view: Bound,
+        opened: Opened,
+        *,
+        polls: int = 100,
+        interval: float = 0.05,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         self._view = view
         self.descriptor = opened.descriptor
         self.digest = opened.digest
         self.name = opened.descriptor.vindex
         self.dim = opened.descriptor.dim
+        self._keys = Keys(self.name, opened.descriptor.incarnation)
+        self._run = {"interval": interval, "sleep": sleep}
+        self._polls = polls
 
     @classmethod
     def open(
@@ -124,12 +162,14 @@ class Collection:
         opened = run(
             open_collection(name, config, id_kind, polls=polls), view, interval=interval
         )
-        return cls(view, opened)  # type: ignore[arg-type]
+        return cls(view, opened, polls=polls, interval=interval)  # type: ignore[arg-type]
 
-    def _id(self, i: object) -> int:
-        if self.descriptor.id_kind != "u64":
-            raise NotImplementedError("string ids come with the mapper slice (C4)")
-        return i  # type: ignore[return-value]  # the client checks u64
+    @property
+    def _strings(self) -> bool:
+        return self.descriptor.id_kind == "string"
+
+    def _ext(self, ext: object) -> bytes:
+        return check_ext(ext)  # type: ignore[arg-type]
 
     def _vector(self, v: bytes | Iterable[float]) -> bytes:
         if isinstance(v, (bytes, bytearray, memoryview)):
@@ -146,28 +186,64 @@ class Collection:
             )
         return struct.pack(f"<{len(xs)}f", *xs)
 
-    def add(self, i: int, vector: bytes | Iterable[float]) -> Outcome:
-        """Write the vector at id `i`; one outcome, never retried."""
-        i, raw = self._id(i), self._vector(vector)
+    def _lookup(self, ext: bytes) -> int | None:
+        return run(lookup(self._keys, ext), self._view, **self._run)  # type: ignore[return-value, arg-type]
+
+    def add(self, key: int | str, vector: bytes | Iterable[float]) -> Outcome:
+        """Write the vector under `key`; one outcome, never retried.
+
+        A string key is mapped first (elected and written if new). The key
+        and the vector are checked before anything is sent.
+        """
+        ext = self._ext(key) if self._strings else None
+        raw = self._vector(vector)
+        if ext is None:
+            i = key
+        else:
+            try:
+                i = run(
+                    assign(self._keys, ext, polls=self._polls), self._view, **self._run
+                )  # type: ignore[arg-type]
+            except (
+                ServerError,
+                ProtocolError,
+                NotConnected,
+                MappingIncomplete,
+                IdSpaceExhausted,
+            ) as e:
+                return _mapping_outcome(e)
         try:
             self._view.vset(self.name, i, raw)
         except (ServerError, ProtocolError, NotConnected) as e:
-            return _outcome("SKEG.VSET", e)
-        return Written()
+            return _outcome("SKEG.VSET", e, i)  # type: ignore[arg-type]
+        return Written(id=i)  # type: ignore[arg-type]
 
-    def delete(self, i: int) -> Outcome:
-        i = self._id(i)
+    def delete(self, key: int | str) -> Outcome:
+        """Remove the vector. A string key's mapping stays; an unmapped key
+        is `Written(existed=False)` and nothing is sent but the lookup."""
+        if self._strings:
+            i = self._lookup(self._ext(key))
+            if i is None:
+                return Written(existed=False)
+        else:
+            i = key  # type: ignore[assignment]
         try:
             n = self._view.vdel(self.name, i)
         except (ServerError, ProtocolError, NotConnected) as e:
-            return _outcome("SKEG.VDEL", e)
-        return Written(existed=n == 1)
+            return _outcome("SKEG.VDEL", e, i)
+        return Written(existed=n == 1, id=i)
 
-    def get(self, i: int) -> bytes | None:
-        """The stored vector as little-endian f32 bytes, None when absent.
-        A reply that is not a vector raises `ProtocolError`; one of another
-        dim raises `StaleDescriptor`: the index no longer matches."""
-        i = self._id(i)
+    def get(self, key: int | str) -> bytes | None:
+        """The stored vector as little-endian f32 bytes, None when absent
+        (an unmapped string key included: nothing is assigned). A reply
+        that is not a vector raises `ProtocolError`; one of another dim
+        raises `StaleDescriptor`: the index no longer matches."""
+        if self._strings:
+            i = self._lookup(self._ext(key))
+            if i is None:
+                return None
+        else:
+            i = key  # type: ignore[assignment]
         raw = self._view.vget(self.name, i)
         if raw is not None and len(raw) != 4 * self.dim:
             raise StaleDescriptor(

@@ -37,7 +37,7 @@ def f32(xs: list[float]) -> bytes:
 @pytest.mark.parametrize("i", [0, U64_MAX])
 def test_the_u64_edges_go_out_exactly(i: int) -> None:
     c, p = coll(b"+OK\r\n")
-    assert c.add(i, VEC) == Written()
+    assert c.add(i, VEC) == Written(id=i)
     assert p.sent()[0][2] == str(i).encode()
 
 
@@ -57,12 +57,6 @@ def test_a_vector_of_the_wrong_dim_is_refused_before_sending() -> None:
     with pytest.raises(ValueError, match="dim 4"):
         c.add(1, f32([1.0] * 5))
     assert p.sent() == []
-
-
-def test_string_ids_wait_for_their_slice() -> None:
-    c, p = coll(id_kind="string")
-    with pytest.raises(NotImplementedError):
-        c.add(1, VEC)
 
 
 # ── write outcomes, per command ──────────────────────────────────────
@@ -141,8 +135,8 @@ def test_an_unexpected_reply_is_unknown() -> None:
 
 def test_delete_reports_whether_it_was_there() -> None:
     c, _ = coll(b":1\r\n", b":0\r\n")
-    assert c.delete(1) == Written(existed=True)
-    assert c.delete(1) == Written(existed=False)
+    assert c.delete(1) == Written(existed=True, id=1)
+    assert c.delete(1) == Written(existed=False, id=1)
 
 
 # ── get reads the vector itself ──────────────────────────────────────
@@ -198,11 +192,11 @@ def test_live_add_get_delete_at_the_u64_edges(resp_server: dict) -> None:  # typ
             IndexConfig(dim=4, embedding_space="m", kind="f32", backend="flat"),
         )
         for i in (0, U64_MAX):
-            assert c.add(i, VEC) == Written()
+            assert c.add(i, VEC) == Written(id=i)
             assert c.get(i) == f32(VEC)
         assert c.get(5) is None
-        assert c.delete(U64_MAX) == Written(existed=True)
-        assert c.delete(U64_MAX) == Written(existed=False)
+        assert c.delete(U64_MAX) == Written(existed=True, id=U64_MAX)
+        assert c.delete(U64_MAX) == Written(existed=False, id=U64_MAX)
         assert c.get(U64_MAX) is None and c.get(0) == f32(VEC)
         bad = c.add(1, [math.nan, 0.0, 0.0, 0.0])
         assert isinstance(bad, Refused), bad  # the server's component check

@@ -99,3 +99,36 @@ def info_for(name: str, dim: int, inc: str, metric: object = None) -> IndexInfo:
 
 def cfg(dim: int = 4, **kw: object) -> IndexConfig:
     return IndexConfig(dim=dim, embedding_space=str(kw.pop("space", "m")), **kw)  # type: ignore[arg-type]
+
+
+class DataServer(FakeServer):
+    """FakeServer with vectors: VSET, VGET, VDEL count as writes (VGET not)."""
+
+    def __init__(
+        self, faults: dict[int, str] | None = None, replies: dict | None = None
+    ) -> None:  # type: ignore[type-arg]
+        super().__init__(faults)
+        self.vectors: dict[int, bytes] = {}
+        self.replies = (
+            replies or {}
+        )  # write index -> ServerError text instead of applying
+
+    def _write(self, op: str, arg: object, apply) -> object:  # type: ignore[no-untyped-def]
+        text = self.replies.get(self._writes)
+        if text is not None:
+            self.ops.append((op, arg))
+            self._writes += 1
+            raise ServerError(text)
+        return super()._write(op, arg, apply)
+
+    def vset(self, name: str, i: int, raw: bytes) -> None:
+        self._write("vset", i, lambda: self.vectors.__setitem__(i, raw))
+
+    def vget(self, name: str, i: int) -> bytes | None:
+        self.ops.append(("vget", i))
+        return self.vectors.get(i)
+
+    def vdel(self, name: str, i: int) -> int:
+        return self._write(
+            "vdel", i, lambda: int(self.vectors.pop(i, None) is not None)
+        )  # type: ignore[return-value]
