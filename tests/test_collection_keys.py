@@ -112,10 +112,25 @@ def test_an_external_id_is_a_nonempty_utf8_string() -> None:
 # ── records ──────────────────────────────────────────────────────────
 
 
-@given(ids, exts)
+@given(
+    ids,
+    st.text(min_size=1, max_size=256).map(lambda s: s.encode("utf-8", "surrogatepass")),
+)
 def test_records_round_trip(i: int, ext: bytes) -> None:
     assert decode_forward(encode_forward(i, ext), ext) == i
+    try:
+        ext.decode("utf-8")
+    except UnicodeDecodeError:  # a lone surrogate: check_ext never yields it
+        with pytest.raises(MappingCorrupt, match="UTF-8"):
+            decode_reverse(encode_reverse(ext))
+        return
     assert decode_reverse(encode_reverse(ext)) == ext
+
+
+@pytest.mark.parametrize("ext", [b"\xff", b"\xed\xa0\x80", b"x" * 1025])
+def test_a_reverse_record_holding_no_valid_external_id_is_corrupt(ext: bytes) -> None:
+    with pytest.raises(MappingCorrupt):
+        decode_reverse(encode_reverse(ext))
 
 
 def test_a_forward_record_for_another_ext_is_corrupt() -> None:
