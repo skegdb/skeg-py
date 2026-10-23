@@ -1,12 +1,7 @@
 [build-system]
-# Default build backend: maturin (Rust + Python). The pure-Python install
-# path works equally well via the lightweight wheel maturin produces with
-# an empty `[tool.maturin]` extension. If you want pure-Python only and
-# don't have a Rust toolchain, install with:
-#     SKEG_PY_PURE=1 pip install -e .
-# (the [tool.maturin] block below is skipped when SKEG_PY_PURE is set).
-requires = ["maturin>=1.7,<2.0"]
-build-backend = "maturin"
+# Pure Python. The PyO3 module in rust/ is not part of the 0.8 package.
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
 
 [project]
 name = "skeg"
@@ -51,14 +46,11 @@ Homepage = "https://github.com/skegdb/skeg-py"
 Repository = "https://github.com/skegdb/skeg-py"
 Issues = "https://github.com/skegdb/skeg-py/issues"
 
-[tool.maturin]
-# The Rust extension lives under rust/. The python package lives under
-# src/skeg/. maturin merges them: the compiled module is imported as
-# `skeg._native`, the Python files stay at `skeg.*`.
-manifest-path = "rust/Cargo.toml"
-module-name = "skeg._native"
-python-source = "src"
-features = ["pyo3/extension-module"]
+[tool.hatch.build.targets.wheel]
+packages = ["src/skeg"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src/skeg", "README.md", "LICENSE", "SECURITY.md", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -4,8 +4,7 @@ Python client for [skeg](https://github.com/skegdb/skeg), an
 SSD-primary KV+vector store designed for Personal AI Inference machines.
 
 ```sh
-pip install skeg              # pure-Python
-pip install 'skeg[fast]'      # PyO3-backed (binary wheels for macOS arm64, Linux x86_64, Linux aarch64)
+pip install skeg              # pure Python, no dependencies
 ```
 
 **RESP3 is the supported protocol.** It carries the whole command
@@ -40,11 +39,12 @@ What only RESP3 can do: vector payloads (`WITHPAYLOAD`), search filters,
 `VMSET` bulk insert, index consolidation, and every tenancy, quota and
 QoS command. The native protocol has no equivalent for any of them.
 
-Three backends behind one selector (`skeg.client(...)`):
+Two backends behind one selector (`skeg.client(...)`):
 
-- **Pure-Python** (default, zero deps) - just `pip install skeg`
-- **PyO3 / Rust** (optional, faster framing) - `pip install skeg[fast]`
-  (requires Rust toolchain at install time, or a pre-built wheel)
+- **Pure Python**, the one the package ships.
+- **PyO3 / Rust** (`skeg._native`, faster framing). It is not part of the
+  0.8 package: the module lives in `rust/` and is built separately with
+  maturin. When it is absent, `skeg.client` uses the pure backend.
 
 The PyO3 path mirrors `BinaryClient`'s public API, so you can swap with
 no code changes:
@@ -75,12 +75,11 @@ as missing comes back. So the two cannot drift apart quietly.
 ## Install
 
 ```sh
-pip install skeg              # pure-Python, zero dependencies
-pip install 'skeg[fast]'      # PyO3-backed; binary wheels for macOS arm64, Linux x86_64, Linux aarch64
+pip install skeg              # pure Python, no dependencies, Python 3.10+
 ```
 
-To build from source (e.g. on Windows or another arch), `pip install`
-will compile the PyO3 backend; set `SKEG_PY_PURE=1` to skip it.
+The package and its source distribution are pure Python: installing
+needs no Rust toolchain.
 
 ## Quick start
 
@@ -257,9 +256,8 @@ KV state on. The pytest-spawned fixture is the safe default.
 
 ## Compatibility
 
-- Python 3.10+ (one abi3 wheel covers 3.10, 3.11, 3.12, 3.13).
-- macOS arm64, Linux x86_64, Linux aarch64 (wheels). Other targets
-  build from sdist; set `SKEG_PY_PURE=1` to skip the PyO3 backend.
+- Python 3.10+; one pure-Python wheel (`py3-none-any`) for every
+  platform.
 - RESP2 and RESP3, and native protocol versions 1 and 2. All stable.
 
 ### Changes for skeg 0.8
@@ -278,9 +276,9 @@ KV state on. The pytest-spawned fixture is the safe default.
   applied, and is not retried. An error inside a reply no longer leaves
   the rest of it to be read by the next command.
 - The PyO3 backend (`skeg._native`) is built against skeg-proto 0.1 and
-  does not send 0.8's CREATE persistence; with skeg 0.8 use the
-  pure-Python clients (`SKEG_PY_PURE=1`, or `skeg.pure`) until it is
-  rebuilt on the 0.8 crates.
+  does not send 0.8's CREATE persistence. It is not shipped with 0.8;
+  use the pure-Python clients (`skeg.client(prefer_native=False)` if a
+  build of it is installed) until it is rebuilt on the 0.8 crates.
 - `STATS` and `SHARDS` answer only an operator: `--admin-channel loopback`
   without `--tenant-auth`, the admin tenant with it.
 
