@@ -19,9 +19,8 @@ overhead:
     from skeg import client          # binary protocol, PyO3 backend if installed
 
 Wire formats (skeg binary protocol v1 and the RESP3 subset) are frozen
-on the server side. See README.md for the install paths (pure-Python
-default, or `pip install 'skeg[fast]'` for the PyO3-backed binary
-wheels).
+on the server side. The package is pure Python; the PyO3 backend
+(`skeg._native`) is built separately and is not part of 0.8.
 """
 
 from __future__ import annotations
@@ -52,9 +51,8 @@ from .collection import Batch, Collection, Match, Refused, Unknown, Written
 from .index import Index
 from .resp import RespClient
 
-# Backend selection: PyO3 if available (and not explicitly disabled),
-# else pure-Python. Importing skeg.fast forces the native backend;
-# importing skeg.pure forces the pure-Python backend.
+# Backend selection for `client`: PyO3 if a build of it is installed and
+# `prefer_native` holds, else pure Python.
 try:
     from ._native import BinaryClient as _NativeBinary  # type: ignore
 
