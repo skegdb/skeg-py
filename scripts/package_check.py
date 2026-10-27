@@ -12,6 +12,7 @@ python -I scripts/package_check.py installed VERSION CHECKOUT
 from __future__ import annotations
 
 import base64
+import csv
 import hashlib
 import subprocess
 import sys
@@ -56,9 +57,16 @@ def artifacts(wheel: Path, sdist: Path) -> None:
         assert {n for n in names if n.startswith(info)} == {
             info + x for x in ("METADATA", "WHEEL", "RECORD", "licenses/LICENSE")
         }, names
-        for row in z.read(info + "RECORD").decode().splitlines():
-            name, digest, size = row.rsplit(",", 2)
+        assert len(set(names)) == len(names), "duplicate archive members"
+        rows = list(csv.reader(z.read(info + "RECORD").decode().splitlines()))
+        listed = [r[0] for r in rows]
+        assert len(set(listed)) == len(listed), "duplicate RECORD rows"
+        assert set(listed) == set(names), (
+            f"RECORD does not cover the wheel: {sorted(set(listed) ^ set(names))}"
+        )
+        for name, digest, size in rows:
             if name == info + "RECORD":
+                assert (digest, size) == ("", ""), "RECORD hashes itself"
                 continue
             data = z.read(name)
             algo, want = digest.split("=", 1)
