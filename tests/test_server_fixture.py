@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import socket
 import stat
 import subprocess
@@ -20,7 +21,9 @@ from support.server import Manifest, ServerError, start
 FAKE = r'''#!{python}
 """Stands in for skeg: binds --addr, records SKEG_LISTEN_FILE, answers
 HELLO and PING over RESP. BEHAVIOUR picks a failure."""
-import os, socket, sys, time
+import os, signal, socket, sys, time
+# SIGUSR1: ignore SIGTERM from then on, as a server stuck in its shutdown.
+signal.signal(signal.SIGUSR1, lambda *a: signal.signal(signal.SIGTERM, signal.SIG_IGN))
 behaviour = os.environ["FAKE_BEHAVIOUR"]
 args = sys.argv[1:]
 open(os.path.join(os.environ["FAKE_LOG_DIR"], "argv"), "w").write("\0".join(args))
@@ -294,8 +297,8 @@ def test_stop_keeps_the_data_and_restart_reopens_it(
         root, data = srv.root, srv.data_dir
         (data / "kept").write_text("x")
         first = int((logs / "pid").read_text())
-        srv.stop()
-        srv.stop()  # idempotent
+        assert srv.stop()[0] == "term", "the fake ends on SIGTERM"
+        assert srv.stop()[0] == "gone", "idempotent, and says so"
         assert (data / "kept").read_text() == "x", "stop deletes nothing"
         srv.restart(deadline=60)
         second = int((logs / "pid").read_text())
@@ -309,3 +312,13 @@ def test_stop_keeps_the_data_and_restart_reopens_it(
     assert not root.exists()
     with pytest.raises(ProcessLookupError):
         os.kill(second, 0)
+
+
+def test_a_server_that_ignores_sigterm_is_reported_as_killed(
+    fake, tmp_path: Path, logs: Path
+) -> None:
+    with start(_manifest(fake()), "resp3", deadline=60) as srv:
+        # The fake ignores SIGTERM from now on: only the fallback ends it.
+        srv.proc.send_signal(signal.SIGUSR1)
+        time.sleep(0.2)
+        assert srv.stop()[0] == "kill"
