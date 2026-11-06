@@ -1,8 +1,9 @@
 """RESP3 conformance: drive the SDK through the shared case files.
 
-The cases live in skeg-internal/conformance/resp3-cases.jsonl and are the
-contract for every skeg client, not just this one. Point
-`SKEG_CONFORMANCE_DIR` at that directory; without it these tests skip.
+The cases are the server's conformance/resp3-cases.jsonl, copied from one
+server commit by scripts/sync_conformance.py into tests/conformance/ (or read
+from `SKEG_CONFORMANCE_DIR`), and checked against PROVENANCE.json before any
+case runs: a differing copy fails, it is not run.
 
 Each case is driven through a *public SDK method*, never through the raw
 `_cmd` transport: the point is to prove the client surface speaks the
@@ -14,9 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import struct
-from pathlib import Path
 
 import pytest
 
@@ -27,22 +26,16 @@ from skeg import RespClient
 from skeg._resp_codec import ErrorReply
 from skeg.errors import ServerError
 
-CASES_ENV = "SKEG_CONFORMANCE_DIR"
+from conformance_source import load
 
 
-def _cases_path() -> Path | None:
-    root = os.environ.get(CASES_ENV)
-    if not root:
-        return None
-    p = Path(root) / "resp3-cases.jsonl"
-    return p if p.exists() else None
+def _profiles(c: dict) -> list[str]:
+    p = c.get("profile", "anon")
+    return [p] if isinstance(p, str) else p
 
 
 def _load_cases() -> list[dict]:
-    p = _cases_path()
-    if p is None:
-        return []
-    cases = [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
+    cases = load("resp3-cases.jsonl")
     # Only the profile this fixture can serve: a single-tenant server whose
     # loopback peer is the operator, as validate.py starts it. Cases about the
     # raw wire, or that the SDK by design cannot express, are not collected:
@@ -50,7 +43,7 @@ def _load_cases() -> list[dict]:
     return [
         c
         for c in cases
-        if c.get("profile", "anon") == "anon"
+        if "anon" in _profiles(c)
         and "wire_only" not in c
         and "unvalidated" not in c
         and c["id"] not in SDK_INEXPRESSIBLE
@@ -70,7 +63,11 @@ CASES = _load_cases()
 
 
 def decode_arg(a: str) -> bytes:
-    """Case args are text, with two escapes: `b64:` and `f32:[..]`."""
+    """Case args are text, with three escapes: `b64:`, `f32:[..]` and
+    `rep:<n>:<text>`."""
+    if a.startswith("rep:"):
+        n, text = a[4:].split(":", 1)
+        return text.encode() * int(n)
     if a.startswith("b64:"):
         return base64.b64decode(a[4:])
     if a.startswith("f32:"):
@@ -253,17 +250,31 @@ def as_bytes(v: object) -> bytes:
     return str(v).encode()
 
 
+ERROR_MATCHERS = {"error_contains", "error_word", "error_code_tag"}
+
+
+def check_error(e: ServerError, want: dict) -> None:
+    """An error reply against the case: its word and code as the SDK reads
+    them, and the reason's fragment when the case names one."""
+    assert ERROR_MATCHERS & want.keys(), f"unexpected server error: {e.message}"
+    if "error_word" in want:
+        assert e.word == want["error_word"], f"word {e.word!r} in {e.message!r}"
+    if "error_code_tag" in want:
+        assert e.error_code == want["error_code_tag"], f"code {e.error_code!r} in {e.message!r}"
+    if "error_contains" in want:
+        assert want["error_contains"] in e.message, f"{e.message!r} lacks {want['error_contains']!r}"
+
+
 def check(got: object, want: dict) -> None:
     """Assert the SDK's return value satisfies the case matcher.
 
     Wire-level markers (simple vs bulk) are validate.py's job; here the
     value is what matters, because the value is what an SDK caller sees.
     """
-    if isinstance(got, ErrorReply):
-        assert "error_contains" in want, f"unexpected error item: {got.message}"
-        assert want["error_contains"] in got.message
+    if isinstance(got, (ErrorReply, ServerError)):
+        check_error(ServerError(got.message), want)
         return
-    if "error_contains" in want:
+    if ERROR_MATCHERS & want.keys():
         pytest.fail(
             f"expected ServerError containing {want['error_contains']!r}, got {got!r}"
         )
@@ -293,6 +304,12 @@ def check(got: object, want: dict) -> None:
             assert len(got) == want["array_len"]
         for i, item in enumerate(want.get("items", [])):
             check(got[i], item)
+    elif "map_at" in want:
+        assert isinstance(got, dict), f"expected a dict, got {got!r}"
+        for k, inner in want["map_at"].items():
+            actual = got.get(k.encode(), got.get(k))  # type: ignore[union-attr]
+            assert actual is not None, f"{k!r} missing from the map"
+            check(actual, inner)
     elif "map_has" in want or "map_field" in want or "map_field_matches" in want:
         assert isinstance(got, dict), f"expected a dict, got {got!r}"
         keys = {as_bytes(k).decode() for k in got}
@@ -316,8 +333,6 @@ def check(got: object, want: dict) -> None:
 
 @pytest.fixture(scope="module")
 def conformance_client(resp_admin_server: dict) -> RespClient:
-    if not CASES:
-        pytest.skip(f"set {CASES_ENV} to skeg-internal/conformance")
     c = RespClient.connect(
         str(resp_admin_server["host"]), int(resp_admin_server["port"])
     )
@@ -346,13 +361,10 @@ def test_conformance_case(
             got = drive(c, case["cmd"])
         except ValueError as e:
             # The SDK refused before sending; the case must expect a refusal.
-            assert "error_contains" in want, f"SDK refused a valid case: {e}"
+            assert ERROR_MATCHERS & want.keys(), f"SDK refused a valid case: {e}"
             return
         except ServerError as e:
-            assert "error_contains" in want, f"unexpected server error: {e}"
-            assert want["error_contains"] in str(e), (
-                f"{e!r} lacks {want['error_contains']!r}"
-            )
+            check_error(e, want)
             return
         check(got, want)
     finally:
