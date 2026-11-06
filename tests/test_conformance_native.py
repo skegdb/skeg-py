@@ -20,6 +20,7 @@ from skeg import _wire as wire
 from skeg.errors import ServerError
 
 from conformance_source import load
+from support.evidence import watch
 
 
 def _load_cases() -> list[dict]:
@@ -139,27 +140,35 @@ def native_clients(binary_admin_server: dict) -> dict[int, BinaryClient]:
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
-def test_native_conformance_case(case: dict, native_clients: dict) -> None:
+def test_native_conformance_case(
+    case: dict, native_clients: dict, binary_admin_server: dict
+) -> None:
     c = native_clients[case.get("version", 1)]
     want = case["want"]
-    try:
-        got = drive(c, case)
-    except ValueError as e:
-        # The SDK refused before sending; the case must expect a refusal.
-        assert "error_contains" in want or "error_code" in want, (
-            f"SDK refused a valid case: {e}"
-        )
-        return
-    except ServerError as e:
-        if "error_contains" in want:
-            assert want["error_contains"] in str(e), (
-                f"{e!r} lacks {want['error_contains']!r}"
+    with watch(
+        "native",
+        case["id"],
+        {k: case[k] for k in ("op", "version", "args") if k in case},
+        binary_admin_server,
+    ):
+        try:
+            got = drive(c, case)
+        except ValueError as e:
+            # The SDK refused before sending; the case must expect a refusal.
+            assert "error_contains" in want or "error_code" in want, (
+                f"SDK refused a valid case: {e}"
             )
             return
-        if "error_code" in want:
-            assert e.code == want["error_code"], (
-                f"code {e.code} != {want['error_code']}"
-            )
-            return
-        raise
-    check(got, want, c)
+        except ServerError as e:
+            if "error_contains" in want:
+                assert want["error_contains"] in str(e), (
+                    f"{e!r} lacks {want['error_contains']!r}"
+                )
+                return
+            if "error_code" in want:
+                assert e.code == want["error_code"], (
+                    f"code {e.code} != {want['error_code']}"
+                )
+                return
+            raise
+        check(got, want, c)

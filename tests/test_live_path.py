@@ -19,6 +19,7 @@ from skeg.config import IndexConfig
 from skeg.errors import ServerError
 from skeg.filter import eq, ge
 from skeg.resp import RespClient
+from support.evidence import watch
 
 CONFIG = IndexConfig(dim=8, embedding_space="live-path", kind="tq2", backend="disk")
 
@@ -41,8 +42,11 @@ def ids(matches) -> set[int]:
 
 
 def test_the_durable_path_survives_a_restart(auth_server) -> None:
-    srv = auth_server
+    with watch("live", "the_durable_path_survives_a_restart", None, auth_server):
+        _durable_path(auth_server)
 
+
+def _durable_path(srv) -> None:
     # A strict server answers nothing before a login: not a command on a
     # connection that never negotiated, and not connect() without credentials,
     # whose HELLO is refused.
