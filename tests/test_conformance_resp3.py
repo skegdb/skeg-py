@@ -27,6 +27,7 @@ from skeg._resp_codec import ErrorReply
 from skeg.errors import ServerError
 
 from conformance_source import load
+from support.evidence import watch
 
 
 def _profiles(c: dict) -> list[str]:
@@ -349,24 +350,27 @@ def test_conformance_case(
     # HELLO renegotiates the protocol version, so it gets its own connection
     # rather than stranding the shared one.
     fresh = case["cmd"][0].upper() == "HELLO"
-    c = (
-        RespClient.connect(
-            str(resp_admin_server["host"]), int(resp_admin_server["port"])
+    with watch("resp3", case["id"], case["cmd"], resp_admin_server) as row:
+        c = (
+            RespClient.connect(
+                str(resp_admin_server["host"]), int(resp_admin_server["port"])
+            )
+            if fresh
+            else conformance_client
         )
-        if fresh
-        else conformance_client
-    )
-    try:
         try:
-            got = drive(c, case["cmd"])
-        except ValueError as e:
-            # The SDK refused before sending; the case must expect a refusal.
-            assert ERROR_MATCHERS & want.keys(), f"SDK refused a valid case: {e}"
-            return
-        except ServerError as e:
-            check_error(e, want)
-            return
-        check(got, want)
-    finally:
-        if fresh:
-            c.close()
+            try:
+                got = drive(c, case["cmd"])
+            except ValueError as e:
+                # The SDK refused before sending; the case must expect a refusal.
+                assert ERROR_MATCHERS & want.keys(), f"SDK refused a valid case: {e}"
+                row["outcome"] = "passed: refused by the SDK"
+                return
+            except ServerError as e:
+                check_error(e, want)
+                row["outcome"] = f"passed: {e.word} {e.error_code}"
+                return
+            check(got, want)
+        finally:
+            if fresh:
+                c.close()

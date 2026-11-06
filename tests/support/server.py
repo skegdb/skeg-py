@@ -10,7 +10,9 @@ exit path: a failed start, an exception in the test body, or a normal stop.
 
 `stop()` ends the process and keeps the root, so `restart()` can start the
 same binary with the same flags on the same data directory. The root is
-removed by `close()`, which leaving the context calls.
+removed by `close()`, which leaving the context calls, after the server's
+output and a record of each launch and stop are copied to the evidence
+directory (`support.evidence`).
 """
 
 from __future__ import annotations
@@ -27,6 +29,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
+
+from support.evidence import keep_server, now
 
 PROTOCOLS = ("resp3", "native")
 _HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -118,6 +122,7 @@ class Server:
         self.host = host
         self.port = port
         self.last_stop: tuple[str, int | None] | None = None
+        self.launches: list[dict[str, object]] = [_launch_record(launch, proc, port)]
 
     def output(self) -> bytes:
         """Everything the server wrote to stdout and stderr so far."""
@@ -129,6 +134,9 @@ class Server:
         code, and keeps them in `last_stop`."""
         how = _reap(self.proc)
         self.last_stop = (how, self.proc.returncode)
+        self.launches[-1].setdefault(
+            "stop", {"how": how, "rc": self.proc.returncode, "at": now()}
+        )
         return self.last_stop
 
     def restart(self, *, deadline: float = 30.0) -> None:
@@ -139,10 +147,15 @@ class Server:
             self._launch, self.root, time.monotonic() + deadline
         )
         self.proc, self.pgid = proc, proc.pid
+        self.launches.append(_launch_record(self._launch, proc, self.port))
 
     def close(self) -> None:
-        """Stop, then remove the root and everything in it."""
-        self.stop()
+        """Stop, keep the output and the launch record, then remove the root
+        and everything in it."""
+        try:
+            self.stop()
+        finally:
+            keep_server(self.root, {"launches": self.launches})
         shutil.rmtree(self.root, ignore_errors=True)
 
     def __enter__(self) -> Server:
@@ -180,10 +193,26 @@ def start(
     (root / "data").mkdir()
     try:
         proc, host, port = _launch(launch, root, until)
-    except BaseException:
+    except BaseException as e:
+        keep_server(
+            root,
+            {"launch_failed": repr(e), "binary": str(manifest.binary), "at": now()},
+        )
         shutil.rmtree(root, ignore_errors=True)
         raise
     return Server(launch, proc, root, host, port)
+
+
+def _launch_record(
+    launch: _Launch, proc: subprocess.Popen, port: int
+) -> dict[str, object]:
+    return {
+        "cmd": proc.args,
+        "env": launch.env,
+        "pid": proc.pid,
+        "port": port,
+        "ready": now(),
+    }
 
 
 def _launch(
