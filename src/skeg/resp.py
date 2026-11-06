@@ -49,6 +49,7 @@ from ._resp_codec import (
     first_error,
 )
 from .binary import Hit
+from .filter import Filter
 from .index import Index
 from .types import IndexInfo, WriteResult
 from .errors import (
@@ -476,7 +477,7 @@ class RespClient:
         k: int = 10,
         l_search: int = 0,
         with_payload: bool = False,
-        filter: str | None = None,
+        filter: str | Filter | None = None,
     ) -> list[Hit]:
         """`SKEG.VSEARCH name k l_search vector [WITHPAYLOAD] [FILTER expr]`.
 
@@ -694,7 +695,7 @@ class RespClient:
         k: int = 10,
         l_search: int = 0,
         with_payload: bool = False,
-        filter: str | None = None,
+        filter: str | Filter | None = None,
         window: int = 32,
     ) -> list[list[Hit] | ServerError]:
         """`vsearch` for each query, pipelined: one outcome per query, in order."""
@@ -792,7 +793,7 @@ def _vsearch_parts(
     k: int,
     l_search: int,
     with_payload: bool,
-    filter: str | None,
+    filter: str | Filter | None,
 ) -> list[bytes]:
     parts = [
         b"SKEG.VSEARCH",
@@ -804,7 +805,7 @@ def _vsearch_parts(
     if with_payload:
         parts.append(b"WITHPAYLOAD")
     if filter is not None:
-        parts += [b"FILTER", filter.encode()]
+        parts += [b"FILTER", str(filter).encode()]
     return parts
 
 
