@@ -49,7 +49,7 @@ class Store:
         def apply() -> int:
             n = int(self.data.get(key, b"0")) + 1
             if n > ID_MAX:  # the server's INCR is i64, and refuses
-                raise ServerError("ERR increment or decrement would overflow")
+                raise ServerError("ERR [INTEGER_OVERFLOW] increment or decrement would overflow")
             self.data[key] = str(n).encode()
             return n
 
@@ -377,6 +377,20 @@ def test_an_overflow_refusal_on_the_counter_is_exhausted() -> None:
         run(assign(K, b"x", polls=1), s)
     assert s.data[K.counter] == str(ID_MAX).encode()
     assert K.reverse(ID_MAX + 1) not in s.data and K.forward(b"x") not in s.data
+
+
+def test_an_uncoded_overflow_line_is_not_read_as_exhaustion() -> None:
+    # An older server's line, without the code: the reason is not read.
+    class Old(Store):
+        def incr(self, key: bytes) -> int:
+            if key == K.counter:
+                raise ServerError("ERR increment or decrement would overflow")
+            return super().incr(key)
+
+    s = Old()
+    with pytest.raises(ServerError) as e:
+        run(assign(K, b"x", polls=1), s)
+    assert not isinstance(e.value, IdSpaceExhausted)
 
 
 def test_an_overflow_refusal_elsewhere_stays_a_server_error() -> None:

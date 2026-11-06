@@ -40,9 +40,6 @@ from ._collection_keys import ID_MAX, Keys, decode_forward, decode_reverse
 from ._collection_keys import encode_forward, encode_reverse
 from .errors import IdSpaceExhausted, MappingCorrupt, MappingIncomplete, ServerError
 
-OVERFLOW = "ERR increment or decrement would overflow"
-
-
 class Store(Protocol):
     def get(self, key: bytes) -> bytes | None: ...
     def set(self, key: bytes, value: bytes) -> None: ...
@@ -99,7 +96,7 @@ def assign(keys: Keys, ext: bytes, *, polls: int) -> Machine:
         try:
             i = _count((yield Incr(keys.counter)), "counter")
         except ServerError as e:
-            if e.message.startswith(OVERFLOW):
+            if e.error_code == "INTEGER_OVERFLOW":
                 raise IdSpaceExhausted("id counter at 2**63-1: no id left") from e
             raise
         if i > ID_MAX:
