@@ -46,6 +46,7 @@ from ._id_map import assign, lookup, resolve, run
 from ._open import Opened, open_collection
 from .binary import Hit
 from .config import IndexConfig
+from .metadata import Metadata, decode, encode
 from .errors import (
     IdSpaceExhausted,
     MappingCorrupt,
@@ -96,6 +97,12 @@ class Match:
     id: int
     score: float
     payload: bytes | None = None
+
+    @property
+    def metadata(self) -> dict[str, str | int] | None:
+        """The payload's fields as the server indexes them; None without a
+        payload. Asked with `with_payload=True`."""
+        return None if self.payload is None else decode(self.payload)
 
 
 # Forms skeg sends before writing (source 3ad9f366), after "ERR ".
@@ -218,14 +225,24 @@ class Collection:
     def _lookup(self, ext: bytes) -> int | None:
         return run(lookup(self._keys, ext), self._view, **self._run)  # type: ignore[return-value, arg-type]
 
-    def add(self, key: int | str, vector: bytes | Iterable[float]) -> Outcome:
+    def add(
+        self,
+        key: int | str,
+        vector: bytes | Iterable[float],
+        *,
+        metadata: Metadata | None = None,
+    ) -> Outcome:
         """Write the vector under `key`; one outcome, never retried.
 
-        A string key is mapped first (elected and written if new). The key
-        and the vector are checked before anything is sent.
+        `metadata` is what a filtered search selects on (`skeg.metadata`).
+        The write replaces the vector and its metadata together: without
+        `metadata` the vector has none. A string key is mapped first (elected
+        and written if new). Key, vector and metadata are checked before
+        anything is sent.
         """
         ext = self._ext(key) if self._strings else None
         raw = self._vector(vector)
+        payload = encode(metadata) if metadata is not None else b""
         if ext is None:
             i = key
         else:
@@ -241,7 +258,7 @@ class Collection:
             ) as e:
                 return _mapping_outcome(e, t.id)
         try:
-            self._view.vset(self.name, i, raw)
+            self._view.vset(self.name, i, raw, payload=payload or None)
         except (ServerError, ProtocolError, NotConnected) as e:
             return _outcome("SKEG.VSET", e, i)  # type: ignore[arg-type]
         return Written(id=i)  # type: ignore[arg-type]

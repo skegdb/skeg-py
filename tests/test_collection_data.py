@@ -245,3 +245,39 @@ def test_a_delete_reply_other_than_integer_0_or_1_is_unknown(reply: bytes) -> No
     c, p = coll(reply, b":1\r\n")
     assert isinstance(c.delete(1), Unknown)
     assert [x[0] for x in p.sent()] == [b"SKEG.VDEL"]  # not retried
+
+
+# ── metadata ─────────────────────────────────────────────────────────
+
+
+def test_metadata_goes_out_as_the_payload() -> None:
+    c, p = coll(b"+OK\r\n")
+    assert c.add(7, VEC, metadata={"lang": "en", "year": 2024}) == Written(id=7)
+    sent = p.sent()[0]
+    assert sent[-2:] == [b"PAYLOAD", b"lang=en year=2024"]
+
+
+@pytest.mark.parametrize("empty", [None, {}])
+def test_no_metadata_sends_no_payload(empty: object) -> None:
+    c, p = coll(b"+OK\r\n")
+    c.add(7, VEC, metadata=empty)  # type: ignore[arg-type]
+    assert b"PAYLOAD" not in p.sent()[0]
+
+
+@pytest.mark.parametrize(
+    ("bad", "err"),
+    [({"f": True}, TypeError), ({"f": "a b"}, ValueError), ({"f": "12"}, ValueError)],
+)
+def test_bad_metadata_is_refused_before_sending(bad: object, err: type) -> None:
+    c, p = coll()
+    with pytest.raises(err):
+        c.add(7, VEC, metadata=bad)  # type: ignore[arg-type]
+    assert p.sent() == []
+
+
+def test_a_match_decodes_its_payload_as_metadata() -> None:
+    from skeg.collection import Match
+
+    m = Match(key=1, id=1, score=0.5, payload=b"lang=en year=2024")
+    assert m.metadata == {"lang": "en", "year": 2024}
+    assert Match(key=1, id=1, score=0.5).metadata is None
