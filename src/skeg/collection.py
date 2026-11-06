@@ -46,6 +46,7 @@ from ._id_map import assign, lookup, resolve, run
 from ._open import Opened, open_collection
 from .binary import Hit
 from .config import IndexConfig
+from .filter import Filter
 from .metadata import Metadata, decode, encode
 from .errors import (
     IdSpaceExhausted,
@@ -304,7 +305,7 @@ class Collection:
         *,
         l_search: int = 0,
         with_payload: bool = False,
-        filter: str | None = None,
+        filter: str | Filter | None = None,
     ) -> list[Match]:
         """The server's hits, in its order, with their keys.
 
@@ -482,7 +483,7 @@ class Collection:
         *,
         l_search: int = 0,
         with_payload: bool = False,
-        filter: str | None = None,
+        filter: str | Filter | None = None,
         window: int = 32,
         max_bytes: int = 4 * 1024 * 1024,
         deadline: float | None = None,
