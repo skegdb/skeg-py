@@ -18,6 +18,7 @@ from skeg.collection import Collection, Written
 from skeg.config import IndexConfig
 from skeg.errors import ServerError
 from skeg.filter import eq, ge
+from skeg.resp import RespClient
 
 CONFIG = IndexConfig(dim=8, embedding_space="live-path", kind="tq2", backend="disk")
 
@@ -42,11 +43,16 @@ def ids(matches) -> set[int]:
 def test_the_durable_path_survives_a_restart(auth_server) -> None:
     srv = auth_server
 
-    # A strict server answers nothing before a login.
-    anon = skeg.connect(srv.host, srv.port)
-    with pytest.raises(ServerError, match="NOAUTH"):
-        anon.ping()
-    anon.close()
+    # A strict server answers nothing before a login: not a command on a
+    # connection that never negotiated, and not connect() without credentials,
+    # whose HELLO is refused.
+    with RespClient.connect(srv.host, srv.port) as raw:
+        with pytest.raises(ServerError) as refused:
+            raw.ping()
+        assert refused.value.word == "NOAUTH"
+    with pytest.raises(ServerError) as refused:
+        skeg.connect(srv.host, srv.port)
+    assert refused.value.word == "NOAUTH"
 
     with connect(srv) as c:
         docs = Collection.open(c, "docs", CONFIG)
