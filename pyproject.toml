@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "skeg"
-version = "0.2.0"
+version = "0.3.0"
 description = "Python client for skeg (KV+vector store)."
 readme = "README.md"
 requires-python = ">=3.10"
