@@ -70,7 +70,6 @@ class Caps:
 class Create:
     name: str
     config: IndexConfig
-    metric: str | None  # sent only where the server announces metrics
 
     def do(self, store: Any) -> object:
         c = self.config
@@ -81,7 +80,6 @@ class Create:
             backend=c.backend.value,
             persistence=c.persistence.value,  # type: ignore[union-attr]
             l=c.l,
-            metric=self.metric,
             if_not_exists=True,
         )
         return None
@@ -172,16 +170,14 @@ def open_collection(
                         f"index {name!r} exists, but no collection was initialised there"
                     )
                 initialising = True  # someone else's: wait for it
-            announced = False
             if not initialising:
                 caps = yield Caps()
                 check_supported(config, caps)  # type: ignore[arg-type]
-                announced = isinstance(caps, dict) and b"metrics" in caps
             if (
                 not initialising
                 and _count((yield Incr(keys.init)), "init election") == 1
             ):
-                yield Create(name, config, config.metric.value if announced else None)
+                yield Create(name, config)
                 info = yield Info(name)
                 if info is None:
                     raise IncompleteCollection(
