@@ -38,6 +38,19 @@ RESERVED = frozenset({"AND", "OR", "NOT", "IN", "BETWEEN", "EXISTS"})
 _INTEGER = re.compile(r"[+-]?[0-9]+\Z", re.ASCII)
 
 
+def as_i64(s: str) -> int | None:
+    """What Rust's `str::parse::<i64>` gives for `s`, or None. Bounded: the
+    digits are counted before any conversion, so a long string costs its
+    length and never meets the interpreter's own digit limit."""
+    if not _INTEGER.match(s):
+        return None
+    digits = s.lstrip("+-").lstrip("0")
+    if len(digits) > 19:
+        return None
+    n = int(s[0] + digits) if s[0] in "+-" and digits else int(digits or "0")
+    return n if I64_MIN <= n <= I64_MAX else None
+
+
 def check_token(what: str, s: str) -> None:
     """`s` is one token the payload parser and the filter grammar both keep
     whole. `what` names it in the error."""
@@ -63,7 +76,7 @@ def value_token(v: object) -> str:
             raise ValueError(f"metadata value {v}: outside i64")
         return str(v)
     check_token("metadata value", v)
-    if _INTEGER.match(v) and I64_MIN <= int(v) <= I64_MAX:
+    if as_i64(v) is not None:
         raise ValueError(
             f"metadata value {v!r}: the server reads it as an integer; pass an int"
         )
@@ -98,5 +111,6 @@ def decode(blob: bytes) -> dict[str, str | int]:
         name, eq, v = tok.partition("=")
         if not eq or not name:
             continue
-        out[name] = int(v) if _INTEGER.match(v) and I64_MIN <= int(v) <= I64_MAX else v
+        n = as_i64(v)
+        out[name] = v if n is None else n
     return out

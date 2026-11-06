@@ -161,3 +161,22 @@ def test_whatever_encodes_decodes_to_itself(m: dict[str, str | int]) -> None:
     except ValueError:
         return
     assert decode(blob) == m
+
+
+# ── long digit strings: bounded, whatever the interpreter's limit ────
+
+
+def test_a_long_digit_string_past_i64_is_a_keyword() -> None:
+    v = "1" * 5000
+    assert encode({"f": v}) == f"f={v}".encode()
+    assert decode(f"f={v}".encode()) == {"f": v}
+    assert decode(f"f=-{v}".encode()) == {"f": "-" + v}
+
+
+def test_leading_zeros_do_not_hide_an_i64() -> None:
+    # Rust's i64 parse takes leading zeros: the server reads this as 7.
+    v = "0" * 4999 + "7"
+    with pytest.raises(ValueError, match="pass an int"):
+        encode({"f": v})
+    assert decode(f"f={v}".encode()) == {"f": 7}
+    assert decode(f"f=-{'0' * 5000}".encode()) == {"f": 0}
