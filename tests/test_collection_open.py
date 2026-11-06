@@ -217,7 +217,7 @@ def test_a_concurrent_different_request_is_compared_not_adopted() -> None:
 def test_every_open_op_goes_through_the_bound_view() -> None:
     from test_vector_api_08 import INFO3, Peer
 
-    not_found = b"-ERR vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"
+    not_found = b"-ERR [NOT_FOUND] vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"
     caps = b"%1\r\n+kinds\r\n*1\r\n+tq2\r\n"
     p = Peer(
         b"_\r\n", b"_\r\n", not_found, caps, b":1\r\n", b"+OK\r\n", INFO3, b"+OK\r\n"

@@ -12,7 +12,7 @@ from skeg.resp import RespClient
 from test_vector_api_08 import INFO3, Peer
 
 NOT_FOUND = (
-    b"-ERR vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"
+    b"-ERR [NOT_FOUND] vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"
 )
 CAPS = b"%1\r\n+kinds\r\n*2\r\n+tq2\r\n+int8\r\n"
 OK = b"+OK\r\n"
@@ -44,9 +44,10 @@ def test_info_of_an_absent_index_is_none() -> None:
 @pytest.mark.parametrize(
     "reply",
     [
-        b"-ERR storage error: disk unreadable\r\n",
-        b"-ERR vindex 'other' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n",
-        b"-ERR vindex 'docs' not found\r\n",
+        b"-ERR [STORAGE] storage error: disk unreadable\r\n",
+        # Absence is the code, never the words: an uncoded line is an error.
+        b"-ERR vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n",
+        b"-ERR [INDEX_FAULT] storage error: vindex 'docs' is registered but cannot be opened\r\n",
         b"-NOAUTH Authentication required.\r\n",
     ],
 )

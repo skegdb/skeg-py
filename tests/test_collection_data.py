@@ -61,22 +61,30 @@ def test_a_vector_of_the_wrong_dim_is_refused_before_sending() -> None:
 
 # ── write outcomes, per command ──────────────────────────────────────
 
+# Refused before anything was written: by the first word, or by a code
+# the server decides before the write.
 VSET_REFUSED = [
-    b"-BACKPRESSURE shard queue full, retry\r\n",
-    b"-ERR vector dim mismatch: index has 4, got 3\r\n",
-    b"-ERR vector component 2 is not finite\r\n",
-    b"-ERR tenant vector quota exceeded: 10 of 10\r\n",
-    b"-ERR vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n",
-    b"-ERR SKEG.VSET payload: at most 1048576 bytes, got 2000000; send it in smaller pieces\r\n",
+    b"-BACKPRESSURE [BUSY] shard queue full, retry\r\n",
+    b"-BACKPRESSURE ingress budget full\r\n",
+    b"-RATELIMITED tenant request rate exceeded\r\n",
+    b"-CROSSSLOT keys in request don't hash to the same shard\r\n",
+    b"-ERR [DIM_MISMATCH] vector dim mismatch: index has 4, got 3\r\n",
+    b"-ERR [QUOTA] tenant vector quota exceeded: 10 of 10\r\n",
+    b"-ERR [NOT_FOUND] vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n",
+    b"-ERR [TOO_LARGE] SKEG.VSET payload bytes: at most 1048576, got 2000000\r\n",
+    b"-ERR [SYNTAX] wrong number of arguments for 'SKEG.VSET'\r\n",
     b"-NOAUTH Authentication required.\r\n",
-    b"-ERR admin privileges required\r\n",
-    b"-ERR wrong number of arguments for 'SKEG.VSET'\r\n",
 ]
+# Anything else may have been applied: no code, a fault code, or a code or
+# word this client does not know. The words of the reason are never read.
 UNCERTAIN = [
-    b"-ERR storage error: write failed\r\n",
-    b"-ERR shard unavailable\r\n",
-    b"-ERR something new\r\n",
-    b"-NOTDURABLE applied, fsync failed\r\n",  # no such reply at the pin: unknown
+    b"-ERR [STORAGE] storage error: write failed\r\n",
+    b"-ERR [INDEX_FAULT] storage error: the shards disagree about vindex 'docs'\r\n",
+    b"-ERR [A_FUTURE_CODE] something new\r\n",
+    b"-ERR vector component 2 is not finite\r\n",
+    b"-ERR vector dim mismatch: index has 4, got 3\r\n",
+    b"-ERR vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n",
+    b"-NOTDURABLE applied, fsync failed\r\n",
 ]
 
 
@@ -95,12 +103,12 @@ def test_add_any_other_error_is_unknown(reply: bytes) -> None:
 @pytest.mark.parametrize(
     "reply",
     [
-        b"-ERR vector dim mismatch: index has 4, got 3\r\n",  # a VSET form
-        b"-ERR tenant vector quota exceeded: 10 of 10\r\n",
-        b"-ERR storage error: write failed\r\n",
+        b"-ERR vector dim mismatch: index has 4, got 3\r\n",  # no code
+        b"-ERR [STORAGE] storage error: write failed\r\n",
+        b"-ERR [A_FUTURE_CODE] something new\r\n",
     ],
 )
-def test_delete_classifies_by_its_own_command(reply: bytes) -> None:
+def test_a_delete_without_a_refusal_code_is_unknown(reply: bytes) -> None:
     c, _ = coll(reply)
     assert isinstance(c.delete(1), Unknown)
 
@@ -108,8 +116,8 @@ def test_delete_classifies_by_its_own_command(reply: bytes) -> None:
 @pytest.mark.parametrize(
     "reply",
     [
-        b"-BACKPRESSURE shard queue full, retry\r\n",
-        b"-ERR vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n",
+        b"-BACKPRESSURE [BUSY] shard queue full, retry\r\n",
+        b"-ERR [NOT_FOUND] vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n",
         b"-NOAUTH Authentication required.\r\n",
     ],
 )

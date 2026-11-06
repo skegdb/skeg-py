@@ -27,7 +27,7 @@ class Index:
         try:
             return self._client.vindex_info(self.name)
         except ServerError as e:
-            if e.message.startswith(f"ERR vindex '{self.name}' not found;"):
+            if e.error_code == "NOT_FOUND":
                 return None
             raise
 

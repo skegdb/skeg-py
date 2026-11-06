@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 
 class SkegError(Exception):
     """Base for every error raised by this package."""
@@ -43,19 +45,37 @@ class OutcomeUnknown(ProtocolError):
         self.unknown_from = unknown_from
 
 
+# First words that mean "the same request may succeed later". Any other
+# word, known or not, is permanent.
+RETRYABLE_WORDS = frozenset({"BACKPRESSURE", "RATELIMITED"})
+_CODE = re.compile(r"\[([A-Z][A-Z0-9_]{0,31})\] ")
+
+
 class ServerError(SkegError):
     """Server returned a typed error response.
 
-    `code` is the protocol-level error byte (see skeg-proto Op::Err
-    payload); `message` is the human-readable body the server sent, and
-    `prefix` its first word on RESP (ERR, WRONGPASS, NOAUTH, ...).
+    On RESP an error line is `WORD [CODE] reason`: `word` (also `prefix`)
+    is the first word (ERR, BACKPRESSURE, NOAUTH, WRONGPASS, ...),
+    `error_code` the bracketed code after it, or None where the server sent
+    none (an argument checked inline, or an older server). `retryable` is
+    decided by the word alone. `message` is the whole line as sent; the
+    reason is for people, and nothing here reads it.
+
+    `code` is the native protocol's error byte (0 on RESP).
     """
 
     def __init__(self, message: str, code: int = 0) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
-        self.prefix = message.split(" ", 1)[0]
+        self.word, _, rest = message.partition(" ")
+        self.prefix = self.word
+        m = _CODE.match(rest)
+        self.error_code: str | None = m.group(1) if m else None
+
+    @property
+    def retryable(self) -> bool:
+        return self.word in RETRYABLE_WORDS
 
 
 class ConfigMismatch(SkegError):

@@ -162,7 +162,7 @@ def test_info_reads_the_effective_configuration(reply: bytes) -> None:
 
 def test_info_of_a_missing_index_is_the_servers_error() -> None:
     p = Peer(
-        b"-ERR vindex 'nope' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"
+        b"-ERR [NOT_FOUND] vindex 'nope' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"
     )
     with pytest.raises(ServerError, match="not found"):
         p.client.vindex_info("nope")
