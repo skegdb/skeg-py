@@ -420,3 +420,11 @@ def test_info_pairs_of_odd_length_are_a_protocol_error() -> None:
     p = Peer(INFO2.replace(b"*30\r\n", b"*31\r\n", 1) + b"$5\r\nstray\r\n")
     with pytest.raises(ProtocolError, match="odd"):
         p.client.vindex_info("d")
+
+
+def test_create_takes_no_metric() -> None:
+    # 0.8's CREATE has no METRIC keyword: cosine is the metric, not an option.
+    p = Peer()
+    with pytest.raises(TypeError, match="metric"):
+        p.client.vindex_create("docs", 4, metric="cosine")  # type: ignore[call-arg]
+    assert p.sent() == []

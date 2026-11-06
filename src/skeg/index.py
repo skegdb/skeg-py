@@ -41,8 +41,6 @@ class Index:
         if info is None:
             caps = self._client.skeg_capabilities()
             check_supported(config, caps)
-            # Sent only where announced: a 0.8 CREATE has no METRIC.
-            metric = config.metric.value if b"metrics" in caps else None
             try:
                 self._client.vindex_create(
                     self.name,
@@ -51,7 +49,6 @@ class Index:
                     backend=config.backend.value,
                     persistence=config.persistence.value,  # type: ignore[union-attr]
                     l=config.l,
-                    metric=metric,
                     if_not_exists=True,
                 )
             except ServerError:

@@ -43,8 +43,8 @@ def test_flat_defaults_to_ephemeral() -> None:
 
 
 def test_strings_become_enums() -> None:
-    c = cfg(kind="int8", backend="disk", persistence="durable", metric="dot")
-    assert (c.kind, c.metric) == (Kind.INT8, Metric.DOT)
+    c = cfg(kind="int8", backend="disk", persistence="durable", metric="cosine")
+    assert (c.kind, c.metric) == (Kind.INT8, Metric.COSINE)
 
 
 @pytest.mark.parametrize("field", ["kind", "backend", "persistence", "metric"])
@@ -145,23 +145,17 @@ def test_a_server_without_a_matrix_is_left_to_refuse_itself() -> None:
     check_supported(cfg(dim=100000, kind="tq1"), {})
 
 
-# ── metrics: requested, announced, effective ─────────────────────────
+# ── metric: cosine only ──────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("metric", ["dot", "l2"])
-def test_without_announced_metrics_only_cosine_can_be_created(metric: str) -> None:
-    # 0.8 announces none, and its CREATE cannot express one.
-    check_supported(cfg(), CAPS_08)
-    with pytest.raises(ValueError, match="announces no metric"):
-        check_supported(cfg(metric=metric), CAPS_08)
+@pytest.mark.parametrize("metric", ["dot", "l2", "Cosine", ""])
+def test_cosine_is_the_only_metric(metric: str) -> None:
+    with pytest.raises(ValueError, match="metric .*expected one of cosine$"):
+        cfg(metric=metric)
 
 
-def test_an_announced_metric_is_accepted_and_others_refused() -> None:
-    caps = {**CAPS_08, b"metrics": [b"cosine", b"dot"]}
-    check_supported(cfg(metric="dot"), caps)
-    check_supported(cfg(metric="cosine"), caps)
-    with pytest.raises(ValueError, match="l2 is not offered"):
-        check_supported(cfg(metric="l2"), caps)
+def test_an_announced_metrics_list_does_not_widen_the_choice() -> None:
+    check_supported(cfg(), {**CAPS_08, b"metrics": [b"cosine", b"dot"]})
 
 
 # ── embedding_space ──────────────────────────────────────────────────

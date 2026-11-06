@@ -293,16 +293,14 @@ class RespClient:
         backend: str = "disk",
         persistence: str | None = None,
         l: int | None = None,  # noqa: E741 - the server's keyword
-        metric: str | None = None,
         if_not_exists: bool = False,
     ) -> None:
         """`SKEG.VINDEX.CREATE name dim KIND k BACKEND b PERSISTENCE p [L n]
-        [METRIC m] [IFNOTEXISTS]`.
+        [IFNOTEXISTS]`.
 
         A disk index is durable; `persistence` defaults to that. A flat index
         must say `persistence="ephemeral"`. `l` (disk only) is the search-list
-        size; None takes the server's. `metric` only for a server that
-        announces `metrics`; 0.8 does not. With `if_not_exists`, an existing index
+        size; None takes the server's. The index scores cosine. With `if_not_exists`, an existing index
         with the same configuration is a no-op and a different one is a
         server error naming the first field that differs.
         """
@@ -332,8 +330,6 @@ class RespClient:
         if l is not None:
             _check_count("l", l)
             parts += [b"L", str(l).encode()]
-        if metric is not None:
-            parts += [b"METRIC", metric.encode()]
         if if_not_exists:
             parts.append(b"IFNOTEXISTS")
         reply = self._cmd(parts)

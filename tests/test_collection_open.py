@@ -134,11 +134,11 @@ def test_a_corrupt_descriptor_is_refused() -> None:
         open_(s)
 
 
-def test_an_announced_metric_goes_on_create() -> None:
+def test_announced_metrics_put_no_metric_on_create() -> None:
     s = FakeServer(caps={b"metrics": [b"cosine", b"dot"]})
-    o = open_(s, cfg(metric="dot"))
-    assert ("create", ("docs", 4, "dot")) in s.ops
-    assert o.descriptor.metric == "dot"
+    o = open_(s, cfg())
+    assert ("create", ("docs", 4, None)) in s.ops
+    assert o.descriptor.metric == "cosine"
 
 
 # ── a fault at each write ────────────────────────────────────────────
@@ -377,9 +377,9 @@ def test_an_unsupported_request_spends_nothing_and_a_valid_open_follows() -> Non
     assert open_(s).descriptor.kind == "tq2"
 
 
-def test_an_unannounced_metric_spends_nothing() -> None:
+def test_another_metric_spends_nothing() -> None:
     s = FakeServer()
-    with pytest.raises(ValueError, match="announces no metric"):
+    with pytest.raises(ValueError, match="expected one of cosine"):
         open_(s, cfg(metric="dot"))
     assert writes(s) == []
     open_(s)

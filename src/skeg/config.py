@@ -32,18 +32,14 @@ class Persistence(str, enum.Enum):
 
 
 class Metric(str, enum.Enum):
-    """The metric an index scores with.
+    """The metric an index scores with: cosine, the only one skeg 0.8 offers.
 
-    Three things are kept apart: the metric a config requests, the metrics
-    a server announces (SKEG.CAPABILITIES `metrics`), and the index's
-    effective metric (INFO `metric`, absent meaning cosine). skeg 0.8
-    announces none and its CREATE cannot express one, so only cosine can
-    be created there. Scores are returned as the server sends them.
+    Any other value is refused when the config is built, before anything is
+    sent. An index reporting another metric in INFO is a mismatch; one
+    reporting none scores cosine. Scores are returned as the server sends them.
     """
 
     COSINE = "cosine"
-    DOT = "dot"
-    L2 = "l2"
 
 
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,240}")
@@ -143,16 +139,6 @@ def check_supported(config: IndexConfig, caps: dict[bytes, object]) -> None:
         raise ValueError(
             f"kind {config.kind.value} needs dim a multiple of {multiple}, got {config.dim}"
         )
-    metric = config.metric.value.encode()
-    metrics = caps.get(b"metrics")
-    if not isinstance(metrics, list):
-        if config.metric is not Metric.COSINE:
-            raise ValueError(
-                f"metric {config.metric.value}: this server announces no metric "
-                "selection, so an index created now scores cosine"
-            )
-    elif metric not in metrics:
-        raise ValueError(f"metric {config.metric.value} is not offered by this server")
     limits = _pairs(caps.get(b"limits"))
     for field, key in (("dim", b"max_dim"), ("l", b"max_l")):
         v, top = getattr(config, field), limits.get(key)
