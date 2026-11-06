@@ -109,6 +109,7 @@ class DataServer(FakeServer):
     ) -> None:  # type: ignore[type-arg]
         super().__init__(faults)
         self.vectors: dict[int, bytes] = {}
+        self.payloads: dict[int, bytes | None] = {}
         self.replies = (
             replies or {}
         )  # write index -> ServerError text instead of applying
@@ -121,8 +122,12 @@ class DataServer(FakeServer):
             raise ServerError(text)
         return super()._write(op, arg, apply)
 
-    def vset(self, name: str, i: int, raw: bytes) -> None:
-        self._write("vset", i, lambda: self.vectors.__setitem__(i, raw))
+    def vset(self, name: str, i: int, raw: bytes, *, payload: bytes | None = None) -> None:
+        def apply() -> None:
+            self.vectors[i] = raw
+            self.payloads[i] = payload
+
+        self._write("vset", i, apply)
 
     def vget(self, name: str, i: int) -> bytes | None:
         self.ops.append(("vget", i))
