@@ -106,48 +106,26 @@ class Match:
         return None if self.payload is None else decode(self.payload)
 
 
-# Forms skeg sends before writing (source 3ad9f366), after "ERR ".
-_COMMON = (
-    "wrong number of arguments",
-    "id must be ",
-    "VINDEX name",
+# Words whose refusal comes before any write: admission (retryable or a
+# slot), and authentication.
+_REFUSING_WORDS = frozenset({"BACKPRESSURE", "RATELIMITED", "CROSSSLOT", "NOAUTH"})
+# Codes the server decides before it writes. Any other code, an unknown one,
+# or none at all may have been applied.
+_REFUSING_CODES = frozenset(
+    {"NOT_FOUND", "DIM_MISMATCH", "TOO_LARGE", "QUOTA", "SYNTAX", "MEMORY", "BUSY"}
 )
-_VSET = (
-    *_COMMON,
-    "value is not an integer or out of range",
-    "vector dim mismatch:",
-    "vector has ",
-    "vector byte length must be",
-    "vector component ",
-    "name must be ",
-    "SKEG.VSET expected PAYLOAD",
-    "tenant vector quota exceeded",
-    "tenant disk quota exceeded",
-)
-_REFUSED_BY = {"SKEG.VSET": _VSET, "SKEG.VDEL": _COMMON}
 
 
-def _refused_before_write(command: str, message: str) -> bool:
-    if message.startswith(("BACKPRESSURE ", "CROSSSLOT ", "NOAUTH")):
+def _refused_before_write(e: ServerError) -> bool:
+    if e.word in _REFUSING_WORDS:
         return True
-    if not message.startswith("ERR "):
-        return False
-    rest = message[4:]
-    if rest.startswith("admin privileges required"):
-        return True
-    if rest.startswith("vindex '"):
-        name, _, tail = rest[8:].partition("'")
-        if "'" not in name and tail.startswith(" not found"):
-            return True
-    if command == "SKEG.VSET" and rest.endswith("; send it in smaller pieces"):
-        return True
-    return rest.startswith(_REFUSED_BY[command])
+    return e.word == "ERR" and e.error_code in _REFUSING_CODES
 
 
 def _outcome(command: str, e: Exception, i: int | None) -> Outcome:
     if isinstance(e, NotConnected):
         return Refused(f"not sent: {e}", id=i)
-    if isinstance(e, ServerError) and _refused_before_write(command, e.message):
+    if isinstance(e, ServerError) and _refused_before_write(e):
         return Refused(e.message, id=i)
     return Unknown(str(e), id=i)
 
