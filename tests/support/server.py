@@ -7,6 +7,10 @@ ready only once it has answered the protocol, after the login when one is
 asked for. A single monotonic deadline covers the whole start. The server
 runs in its own process group, and that group is killed and reaped on every
 exit path: a failed start, an exception in the test body, or a normal stop.
+
+`stop()` ends the process and keeps the root, so `restart()` can start the
+same binary with the same flags on the same data directory. The root is
+removed by `close()`, which leaving the context calls.
 """
 
 from __future__ import annotations
@@ -89,17 +93,28 @@ class Manifest:
             )
 
 
+@dataclass(frozen=True)
+class _Launch:
+    manifest: Manifest
+    protocol: str
+    login: tuple[str, str] | None
+    args: list[str]
+    env: dict[str, str]
+
+
 class Server:
-    """A started server. Use as a context manager; `stop()` is idempotent."""
+    """A started server. Use as a context manager; `stop()` and `close()`
+    are idempotent."""
 
     def __init__(
-        self, proc: subprocess.Popen, root: Path, out: Path, host: str, port: int
+        self, launch: _Launch, proc: subprocess.Popen, root: Path, host: str, port: int
     ) -> None:
+        self._launch = launch
         self.proc = proc
         self.pgid = proc.pid
         self.root = root
         self.data_dir = root / "data"
-        self._out = out
+        self._out = root / "output"
         self.host = host
         self.port = port
 
@@ -108,7 +123,21 @@ class Server:
         return self._out.read_bytes()
 
     def stop(self) -> None:
+        """End the process group. The data directory stays."""
         _reap(self.proc)
+
+    def restart(self, *, deadline: float = 30.0) -> None:
+        """Stop, then start the same binary and flags on the same data
+        directory, and wait until it answers. The port may change."""
+        self.stop()
+        proc, self.host, self.port = _launch(
+            self._launch, self.root, time.monotonic() + deadline
+        )
+        self.proc, self.pgid = proc, proc.pid
+
+    def close(self) -> None:
+        """Stop, then remove the root and everything in it."""
+        self.stop()
         shutil.rmtree(self.root, ignore_errors=True)
 
     def __enter__(self) -> Server:
@@ -120,7 +149,7 @@ class Server:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        self.stop()
+        self.close()
 
 
 def start(
@@ -140,29 +169,45 @@ def start(
     """
     if protocol not in PROTOCOLS:
         raise ServerError(f"protocol {protocol!r}: one of {PROTOCOLS}")
-    manifest.verify()
+    launch = _Launch(manifest, protocol, login, list(args or []), dict(env or {}))
     until = time.monotonic() + deadline
     root = Path(tempfile.mkdtemp(prefix="skeg-py-live-"))  # 0700
     (root / "data").mkdir()
+    try:
+        proc, host, port = _launch(launch, root, until)
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+    return Server(launch, proc, root, host, port)
+
+
+def _launch(
+    launch: _Launch, root: Path, until: float
+) -> tuple[subprocess.Popen, str, int]:
+    """One process on `root`'s data directory, ready; reaped if it is not.
+    The binary is verified again at each launch."""
+    launch.manifest.verify()
     listen = root / "listen"
+    listen.unlink(missing_ok=True)
     out = root / "output"
-    extra_env = env or {}
     env = {k: v for k, v in os.environ.items() if not k.startswith("SKEG_")}
-    env.update(extra_env)
+    env.update(launch.env)
     env["SKEG_LISTEN_FILE"] = str(listen)
     cmd = [
-        str(manifest.binary),
+        str(launch.manifest.binary),
         "--data-dir",
         str(root / "data"),
         "--addr",
         "127.0.0.1:0",
         "--protocol",
-        protocol,
-        *(args or []),
+        launch.protocol,
+        *launch.args,
     ]
     proc = None
     try:
-        with open(out, "wb") as sink:  # a file never fills up the way a pipe does
+        # Appended: a restart keeps the earlier process's output. A file never
+        # fills up the way a pipe does.
+        with open(out, "ab") as sink:
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
@@ -172,13 +217,12 @@ def start(
                 start_new_session=True,
             )
         host, port = _wait_listen(proc, listen, out, until)
-        _wait_ready(protocol, host, port, login, until)
+        _wait_ready(launch.protocol, host, port, launch.login, until)
     except BaseException:
         if proc is not None:
             _reap(proc)
-        shutil.rmtree(root, ignore_errors=True)
         raise
-    return Server(proc, root, out, host, port)
+    return proc, host, port
 
 
 def _tail(out: Path) -> str:

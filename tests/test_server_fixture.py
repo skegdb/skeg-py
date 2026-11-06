@@ -285,3 +285,27 @@ def test_a_binary_that_cannot_run_leaves_no_root(tmp_path: Path) -> None:
     with pytest.raises(PermissionError):
         start(_manifest(binary), "resp3", deadline=2.0)
     assert set(Path(tempfile.gettempdir()).glob("skeg-py-live-*")) == before
+
+
+def test_stop_keeps_the_data_and_restart_reopens_it(
+    fake, tmp_path: Path, logs: Path
+) -> None:
+    with start(_manifest(fake()), "resp3", deadline=60) as srv:
+        root, data = srv.root, srv.data_dir
+        (data / "kept").write_text("x")
+        first = int((logs / "pid").read_text())
+        srv.stop()
+        srv.stop()  # idempotent
+        assert (data / "kept").read_text() == "x", "stop deletes nothing"
+        srv.restart(deadline=60)
+        second = int((logs / "pid").read_text())
+        assert second != first
+        argv = (logs / "argv").read_text().split("\0")
+        assert argv[argv.index("--data-dir") + 1] == str(data)
+        with socket.create_connection((srv.host, srv.port), timeout=5) as s:
+            s.sendall(b"*1\r\n$4\r\nPING\r\n")
+            assert s.recv(64) == b"+PONG\r\n"
+        assert (data / "kept").read_text() == "x"
+    assert not root.exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(second, 0)
