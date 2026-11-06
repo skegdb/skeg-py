@@ -75,6 +75,7 @@ def test_the_durable_path_survives_a_restart(auth_server) -> None:
         assert ids(docs.search(vec(2), k=10, filter=eq("lang", "it"))) == {2, 3, 6}
 
     srv.restart()
+    assert srv.last_stop == ("term", 0), f"not a clean SIGTERM stop: {srv.last_stop}"
 
     with connect(srv) as c:
         # Read before any open: an open that found nothing would create it.

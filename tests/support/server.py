@@ -117,14 +117,19 @@ class Server:
         self._out = root / "output"
         self.host = host
         self.port = port
+        self.last_stop: tuple[str, int | None] | None = None
 
     def output(self) -> bytes:
         """Everything the server wrote to stdout and stderr so far."""
         return self._out.read_bytes()
 
-    def stop(self) -> None:
-        """End the process group. The data directory stays."""
-        _reap(self.proc)
+    def stop(self) -> tuple[str, int | None]:
+        """End the process group; the data directory stays. Returns how the
+        server ended ("term", "kill" or "gone", see `_reap`) and its exit
+        code, and keeps them in `last_stop`."""
+        how = _reap(self.proc)
+        self.last_stop = (how, self.proc.returncode)
+        return self.last_stop
 
     def restart(self, *, deadline: float = 30.0) -> None:
         """Stop, then start the same binary and flags on the same data
@@ -282,13 +287,17 @@ def _wait_ready(
         raise ServerError(f"server not ready: {type(e).__name__}: {e}") from e
 
 
-def _reap(proc: subprocess.Popen) -> None:
-    """SIGTERM to the group, SIGKILL after 5 s, then reap."""
+def _reap(proc: subprocess.Popen) -> str:
+    """SIGTERM to the group, SIGKILL after 5 s, then reap. Says how the
+    leader ended: "term" (on its own after the SIGTERM), "kill" (the SIGKILL
+    fallback), or "gone" (already reaped, or the group was gone)."""
+    how = "gone"
     for sig, wait in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 5.0)):
         try:
             os.killpg(proc.pid, sig)
         except ProcessLookupError:
             break
+        how = "term" if sig == signal.SIGTERM else "kill"
         try:
             proc.wait(timeout=wait)
         except subprocess.TimeoutExpired:
@@ -304,3 +313,4 @@ def _reap(proc: subprocess.Popen) -> None:
             proc.wait(timeout=5.0)
         except subprocess.TimeoutExpired:
             raise ServerError(f"server pid {proc.pid} survived SIGKILL") from None
+    return how
