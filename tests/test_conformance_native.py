@@ -12,9 +12,6 @@ version, so cases are grouped by version onto their own connection.
 from __future__ import annotations
 
 import base64
-import json
-import os
-from pathlib import Path
 
 import pytest
 
@@ -22,17 +19,11 @@ from skeg import BinaryClient
 from skeg import _wire as wire
 from skeg.errors import ServerError
 
-CASES_ENV = "SKEG_CONFORMANCE_DIR"
+from conformance_source import load
 
 
 def _load_cases() -> list[dict]:
-    root = os.environ.get(CASES_ENV)
-    if not root:
-        return []
-    p = Path(root) / "native-cases.jsonl"
-    if not p.exists():
-        return []
-    cases = [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
+    cases = load("native-cases.jsonl")
     # Hand-built payloads and raw-wire cases are validate_native.py's: a typed
     # SDK cannot send them, and a skip here would be no evidence at all.
     return [
@@ -45,17 +36,6 @@ def _load_cases() -> list[dict]:
 
 CASES = _load_cases()
 
-# The case file asks for what the server refuses: v1 f32 and binary indexes
-# on disk, which 0.8 does not offer (f32 and binary are flat-only, and v1
-# creates disk only), and two cases built on such an index. The engine's own
-# validate_native.py fails the same five; strict, so a fixed file flips them.
-CASE_FILE_DRIFT = {
-    "vindex.create.v1.f32",
-    "vindex.create.v1.binary",
-    "vindex.drop",
-    "admission.setup.index",
-    "admission.dim.mismatch.is.permanent",
-}
 PERSISTENCE = {0: "ephemeral", 1: "durable"}
 
 
@@ -145,8 +125,6 @@ def check(got: object, want: dict, c: BinaryClient) -> None:
 @pytest.fixture(scope="module")
 def native_clients(binary_admin_server: dict) -> dict[int, BinaryClient]:
     """One client per frame version: a client speaks a single version."""
-    if not CASES:
-        pytest.skip(f"set {CASES_ENV} to skeg-internal/conformance")
     clients = {
         v: BinaryClient.connect(
             str(binary_admin_server["host"]),
@@ -160,21 +138,7 @@ def native_clients(binary_admin_server: dict) -> dict[int, BinaryClient]:
         c.close()
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        pytest.param(
-            c,
-            marks=pytest.mark.xfail(
-                strict=True, reason="case file drift, see CASE_FILE_DRIFT"
-            )
-            if c["id"] in CASE_FILE_DRIFT
-            else (),
-        )
-        for c in CASES
-    ],
-    ids=[c["id"] for c in CASES],
-)
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
 def test_native_conformance_case(case: dict, native_clients: dict) -> None:
     c = native_clients[case.get("version", 1)]
     want = case["want"]
