@@ -32,6 +32,7 @@ LIVE_FIXTURES = {
     "binary_server",
     "resp_admin_server",
     "binary_admin_server",
+    "auth_server",
 }
 
 
@@ -171,3 +172,53 @@ def resp_admin_server(server_manifest: Manifest) -> Iterator[dict[str, object]]:
 def binary_admin_server(server_manifest: Manifest) -> Iterator[dict[str, object]]:
     with start(server_manifest, "native", args=ADMIN, env=SERVER_ENV) as srv:
         yield _as_dict(srv)
+
+
+@pytest.fixture(scope="session")
+def cli_manifest() -> Manifest:
+    """The skeg-cli binary that writes the auth store (`auth init`, `auth user
+    create`): the store's format is the CLI's and the server's to agree on."""
+    path = os.environ.get("SKEG_CLI_MANIFEST")
+    if not path:
+        msg = "set SKEG_CLI_MANIFEST to a skeg-cli manifest (schema 1)"
+        if _require():
+            pytest.fail(msg)
+        pytest.skip(msg)
+    return Manifest.load(Path(path))
+
+
+# The tenant the live path logs in as, and its password.
+TENANT_USER = ("ana", "live-path-pw-0")
+
+
+@pytest.fixture
+def auth_server(
+    server_manifest: Manifest, cli_manifest: Manifest, tmp_path: Path
+) -> Iterator[Server]:
+    """A strict multi-tenant server with one tenant user, `TENANT_USER`, on a
+    store the CLI wrote. Function scoped: the test owns it, restarts included."""
+    import subprocess
+
+    cli_manifest.verify()
+    store = tmp_path / "auth.kdb"
+    for who, pw in (("root", "live-root-pw-0"), TENANT_USER):
+        f = tmp_path / f"{who}.pw"
+        f.write_text(pw)
+        f.chmod(0o600)
+    cli = [str(cli_manifest.binary), "auth"]
+    for cmd in (
+        ["init", "--store", str(store), "--admin-user", "root", "--admin-tenant", "ops",
+         "--password-file", str(tmp_path / "root.pw")],
+        ["user", "create", "--store", str(store), "--user", TENANT_USER[0], "--tenant", "acme",
+         "--password-file", str(tmp_path / f"{TENANT_USER[0]}.pw")],
+    ):  # fmt: skip
+        done = subprocess.run(cli + cmd, capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, (cmd[:2], done.stdout, done.stderr)
+    with start(
+        server_manifest,
+        "resp3",
+        login=TENANT_USER,
+        args=["--tenant-auth", str(store), "--tenant-strict"],
+        env=SERVER_ENV,
+    ) as srv:
+        yield srv
