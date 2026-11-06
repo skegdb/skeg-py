@@ -25,6 +25,10 @@ on the server side. The package is pure Python; the PyO3 backend
 
 from __future__ import annotations
 
+import errno
+import os
+import stat
+
 from . import _wire
 from .binary import BinaryClient, Hit, VectorBackend, VectorKind, VectorKindV2
 from .config import Backend, IndexConfig, Kind, Metric, Persistence
@@ -67,6 +71,9 @@ def connect(
     *,
     timeout: float = 5.0,
     protocol: int = 3,
+    user: str | None = None,
+    password: str | None = None,
+    password_file: str | os.PathLike[str] | None = None,
 ) -> RespClient:
     """Open a RESP3 connection. **The recommended way into skeg.**
 
@@ -78,12 +85,76 @@ def connect(
     not have to remember to send HELLO. Pass `protocol=2` to stay on
     RESP2, where RESP3-only reply types (doubles, maps) arrive in their
     downgraded form.
+
+    Credentials log in with HELLO AUTH: `user` with `password` or
+    `password_file`. Without arguments, the CLI's `SKEG_CLIENT__USER` and
+    `SKEG_CLIENT__PASSWORD_FILE` are read. A password file follows the
+    CLI's rules: a regular file, not a symlink, no group or other
+    permission, at most 64 KiB, one trailing newline dropped, not empty.
+    A refused login closes the connection; no message carries the password.
     """
     if protocol not in (2, 3):
         raise ValueError(f"protocol must be 2 or 3, got {protocol!r}")
+    auth = _credentials(user, password, password_file)
     c = RespClient.connect(host, port, timeout=timeout)
-    c.hello(protocol)
+    try:
+        c.hello(protocol, auth=auth)
+    except BaseException:
+        c.close()
+        raise
     return c
+
+
+_SECRET_MAX = 64 * 1024
+
+
+def _credentials(
+    user: str | None, password: str | None, password_file: object
+) -> tuple[str, str] | None:
+    if user is None and password is None and password_file is None:
+        user = os.environ.get("SKEG_CLIENT__USER")
+        password_file = os.environ.get("SKEG_CLIENT__PASSWORD_FILE")
+    if password is not None and password_file is not None:
+        raise ValueError("pass password or password_file, not both")
+    if password_file is not None:
+        password = _read_secret(os.fspath(password_file))  # type: ignore[arg-type]
+    if user is None and password is None:
+        return None
+    if not user:
+        raise ValueError("a password needs a user")
+    if not password:
+        raise ValueError(f"user {user!r} needs a password or a password_file")
+    return user, password
+
+
+def _read_secret(path: str) -> str:
+    """The CLI's password file rules, checked on the opened descriptor."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise ValueError(f"password file {path}: a symlink") from None
+        raise ValueError(f"password file {path}: {e.strerror}") from None
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"password file {path}: not a regular file")
+        if st.st_mode & 0o077:
+            raise ValueError(
+                f"password file {path}: readable by group or others "
+                f"(mode {stat.S_IMODE(st.st_mode):o}); chmod 600"
+            )
+        raw = f.read(_SECRET_MAX + 1)
+    if len(raw) > _SECRET_MAX:
+        raise ValueError(f"password file {path}: over 64 KiB")
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+    if not raw:
+        raise ValueError(f"password file {path}: empty")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"password file {path}: not UTF-8") from None
 
 
 def client(
