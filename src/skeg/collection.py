@@ -150,9 +150,12 @@ class Collection:
         interval: float = 0.05,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        payload_max: int | None = None,
     ) -> None:
         self._view = view
         self._clock = clock
+        # The server's announced `payload_max_bytes`; None when not announced.
+        self._payload_max = payload_max
         self.descriptor = opened.descriptor
         self.digest = opened.digest
         self.name = opened.descriptor.vindex
@@ -177,7 +180,14 @@ class Collection:
         opened = run(
             open_collection(name, config, id_kind, polls=polls), view, interval=interval
         )
-        return cls(view, opened, polls=polls, interval=interval)  # type: ignore[arg-type]
+        caps = view.skeg_capabilities()
+        return cls(
+            view,  # type: ignore[arg-type]
+            opened,
+            polls=polls,
+            interval=interval,
+            payload_max=_announced(caps, b"payload_max_bytes"),
+        )
 
     @property
     def _strings(self) -> bool:
@@ -201,6 +211,17 @@ class Collection:
             )
         return struct.pack(f"<{len(xs)}f", *xs)
 
+    def _payload(self, metadata: Metadata | None) -> bytes:
+        """The encoded metadata, empty for none; over the announced limit is
+        refused here, before anything is sent."""
+        payload = encode(metadata) if metadata is not None else b""
+        if self._payload_max is not None and len(payload) > self._payload_max:
+            raise ValueError(
+                f"metadata of {len(payload)} bytes over the server's "
+                f"payload_max_bytes {self._payload_max}"
+            )
+        return payload
+
     def _lookup(self, ext: bytes) -> int | None:
         return run(lookup(self._keys, ext), self._view, **self._run)  # type: ignore[return-value, arg-type]
 
@@ -221,7 +242,7 @@ class Collection:
         """
         ext = self._ext(key) if self._strings else None
         raw = self._vector(vector)
-        payload = encode(metadata) if metadata is not None else b""
+        payload = self._payload(metadata)
         if ext is None:
             i = key
         else:
@@ -320,14 +341,18 @@ class Collection:
 
     def add_many(
         self,
-        items: Iterable[tuple[int | str, bytes | Iterable[float]]],
+        items: Iterable[
+            tuple[int | str, bytes | Iterable[float]]
+            | tuple[int | str, bytes | Iterable[float], Metadata | None]
+        ],
         *,
         window: int = 128,
         max_bytes: int = 4 * 1024 * 1024,
         deadline: float | None = None,
     ) -> Batch:
-        """`add` for each `(key, vector)`, VSETs pipelined a window at a
-        time; one outcome per item taken, in input order (see `Batch`).
+        """`add` for each `(key, vector)` or `(key, vector, metadata)`, VSETs
+        pipelined a window at a time, a window never over `max_bytes`; one
+        outcome per item taken, in input order (see `Batch`).
 
         Not atomic, never retried. An invalid item, or one whose VSET would
         exceed `max_bytes` (with string ids, sized for the largest id), is
@@ -343,16 +368,19 @@ class Collection:
 
         def prep(item: Any) -> tuple[bool, Any]:
             try:
-                key, vector = item
+                key, vector, *more = item
+                if len(more) > 1:
+                    raise ValueError(f"an item is (key, vector[, metadata]), got {len(item)} fields")
                 ext = self._ext(key) if self._strings else None
                 if ext is None:
                     _check_id(key)
                 raw = self._vector(vector)
-                _fits([b"SKEG.VSET", name, top if ext else b"%d" % key, raw], max_bytes)
+                payload = self._payload(more[0] if more else None)
+                _fits(_vset(name, top if ext else b"%d" % key, raw, payload), max_bytes)
             except (TypeError, ValueError) as e:
                 return True, Refused(f"invalid item: {e}", stage="input")
             if ext is None:
-                return False, (key, raw)
+                return False, (key, raw, payload)
             t = _Timed(self._view, late, self._keys.counter)
             try:
                 i = run(assign(self._keys, ext, polls=self._polls), t, **self._run)
@@ -382,9 +410,9 @@ class Collection:
                 IdSpaceExhausted,
             ) as e:
                 return True, _mapping_outcome(e, t.id)
-            return False, (i, raw)
+            return False, (i, raw, payload)
 
-        def done(s: tuple[int, bytes], r: object) -> Outcome:
+        def done(s: tuple[int, bytes, bytes], r: object) -> Outcome:
             if isinstance(r, ServerError):
                 return _outcome("SKEG.VSET", r, s[0])
             if type(r) is bytes and r == b"OK":
@@ -393,7 +421,7 @@ class Collection:
 
         return self._drive(
             items, cap, max_bytes, late, prep,
-            cmd=lambda s: [b"SKEG.VSET", name, str(s[0]).encode(), s[1]],
+            cmd=lambda s: _vset(name, str(s[0]).encode(), s[1], s[2]),
             done=done,
             unsent=lambda s, why: Refused(f"not sent: {why}", id=s[0]),
             lost=lambda s, e: Unknown(str(e), id=s[0]),
@@ -535,8 +563,14 @@ class Collection:
         is for an item answered but left unfinished when `done` stops."""
         out: list[object] = []
         it = iter(items)
+        # An item whose command would take the window past `max_bytes` waits
+        # for the next window: its preparation (a mapping) is already done.
+        carry: tuple[int, Any] | None = None
         while True:
             win: list[tuple[int, Any]] = []
+            used = 0
+            if carry is not None:
+                win, used, carry = [carry], _size(cmd(carry[1])), None
             stop: str | None = None
             at: int | None = None
             ended = raised = False
@@ -561,8 +595,13 @@ class Collection:
                     break
                 if finished:
                     out[pos] = val
-                else:
-                    win.append((pos, val))
+                    continue
+                size = _size(cmd(val))
+                if win and used + size > max_bytes:
+                    carry = (pos, val)
+                    break
+                win.append((pos, val))
+                used += size
             send = bool(win) and (stop is None or raised)
             if send and late():
                 send, stop = False, stop or "deadline"
@@ -707,6 +746,20 @@ def _read_stop(e: Exception, cut: Callable[[str], object] = NotSent) -> None:
 
 def _size(parts: list[bytes]) -> int:
     return len(RespClient._encode(parts))
+
+
+def _vset(name: bytes, id_: bytes, raw: bytes, payload: bytes) -> list[bytes]:
+    parts = [b"SKEG.VSET", name, id_, raw]
+    return parts + [b"PAYLOAD", payload] if payload else parts
+
+
+def _announced(caps: object, key: bytes) -> int | None:
+    """A `limits` entry the server announced, or None: absent is unknown."""
+    limits = caps.get(b"limits") if isinstance(caps, dict) else None
+    if isinstance(limits, list):
+        limits = dict(zip(limits[::2], limits[1::2]))
+    v = limits.get(key) if isinstance(limits, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
 def _fits(parts: list[bytes], max_bytes: int) -> None:

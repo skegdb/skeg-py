@@ -717,3 +717,50 @@ def test_live_batches(resp_server: dict) -> None:  # type: ignore[type-arg]
             k = NameKeys(n)
             cl.delete(k.descriptor, k.init)
         cl.close()
+
+
+# ── metadata in add_many ─────────────────────────────────────────────
+
+
+def u64_coll(*replies: bytes, payload_max: int | None = None) -> tuple[Collection, Peer]:
+    p = Peer(*replies)
+    return Collection(p.client.bound(), OPENED_U64, payload_max=payload_max), p  # type: ignore[arg-type]
+
+
+def test_add_many_takes_pairs_and_triples_alike() -> None:
+    c, p = u64_coll(b"+OK\r\n" * 3)
+    b = c.add_many([(1, vec(1)), (2, vec(2), {"lang": "en"}), (3, vec(3), None)])
+    assert b.results == [Written(id=1), Written(id=2), Written(id=3)]
+    sent = p.sent()
+    assert b"PAYLOAD" not in sent[0] and b"PAYLOAD" not in sent[2]
+    assert sent[1][-2:] == [b"PAYLOAD", b"lang=en"]
+
+
+@pytest.mark.parametrize("bad", [(1, vec(1), {"f": "a b"}), (1, vec(1), {"f": 1.5}), (1, vec(1), {}, "x")])
+def test_an_item_with_bad_metadata_is_refused_alone(bad: tuple) -> None:
+    c, p = u64_coll(b"+OK\r\n")
+    b = c.add_many([bad, (2, vec(2))])
+    assert isinstance(b.results[0], Refused) and b.results[0].stage == "input"
+    assert b.results[1] == Written(id=2)
+    assert [x[2] for x in p.sent()] == [b"2"]
+
+
+def test_the_announced_payload_limit_is_checked_before_sending() -> None:
+    c, p = u64_coll(b"+OK\r\n", payload_max=9)
+    with pytest.raises(ValueError, match="payload_max_bytes 9"):
+        c.add(1, vec(1), metadata={"lang": "english"})  # 12 bytes
+    assert p.sent() == []
+    b = c.add_many([(1, vec(1), {"lang": "english"}), (2, vec(2), {"l": "en"})])
+    assert isinstance(b.results[0], Refused) and "payload_max_bytes" in b.results[0].reason
+    assert b.results[1] == Written(id=2)
+
+
+def test_a_window_holds_no_more_bytes_than_max_bytes_with_payloads() -> None:
+    # Without payloads three items fit; with these payloads only one does at
+    # a time, and every item still goes out, in order.
+    size = vset_size(1)
+    c, p = u64_coll(b"+OK\r\n" * 3)
+    meta = {"f": "x" * 40}
+    b = c.add_many(((i, vec(i), meta) for i in (1, 2, 3)), window=3, max_bytes=size * 3)
+    assert b.results == [Written(id=1), Written(id=2), Written(id=3)]
+    assert [x[2] for x in p.sent()] == [b"1", b"2", b"3"]
