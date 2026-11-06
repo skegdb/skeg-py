@@ -47,7 +47,11 @@ jobs:
       - name: build skeg server binaries
         run: |
           set -euo pipefail
-          git clone --depth=1 https://github.com/skegdb/skeg /tmp/skeg-ci-src
+          # The server at the commit the vendored case files came from
+          # (tests/conformance/PROVENANCE.json), never a branch tip.
+          commit=$(python3 -c "import json;print(json.load(open('tests/conformance/PROVENANCE.json'))['server_commit'])")
+          git clone https://github.com/skegdb/skeg /tmp/skeg-ci-src
+          git -C /tmp/skeg-ci-src checkout --detach "$commit"
           cd /tmp/skeg-ci-src
           cargo build --release -p skeg-server --locked
           bin=/tmp/skeg-ci-src/target/release/skeg
@@ -55,9 +59,6 @@ jobs:
             "$(git rev-parse HEAD)" "$bin" "$(sha256sum "$bin" | cut -d' ' -f1)" > /tmp/skeg-manifest.json
           echo "SKEG_SERVER_MANIFEST=/tmp/skeg-manifest.json" >> "$GITHUB_ENV"
           echo "SKEG_REQUIRE_SERVER=1" >> "$GITHUB_ENV"
-          # The shared conformance cases ship with the engine, so the clone
-          # above is all that is needed to run this client against them.
-          echo "SKEG_CONFORMANCE_DIR=/tmp/skeg-ci-src/conformance" >> "$GITHUB_ENV"
       - name: install deps
         run: |
           python -m pip install --upgrade pip
@@ -65,8 +66,8 @@ jobs:
       - name: pytest integration + conformance
         run: pytest -q
       - name: conformance cases are actually running
-        # A missing SKEG_CONFORMANCE_DIR makes those tests skip silently,
-        # which would look green while covering nothing.
+        # The cases are vendored and hash-checked; a missing server would
+        # fail under SKEG_REQUIRE_SERVER=1, and this checks they ran.
         run: |
           set -euo pipefail
           pytest -q tests/test_conformance_resp3.py tests/test_conformance_native.py \
