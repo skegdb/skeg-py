@@ -266,10 +266,12 @@ def test_metadata_goes_out_as_the_payload() -> None:
 
 
 @pytest.mark.parametrize("empty", [None, {}])
-def test_no_metadata_sends_no_payload(empty: object) -> None:
+def test_no_metadata_sends_an_empty_payload(empty: object) -> None:
+    """Without PAYLOAD the server keeps the old payload; an empty one
+    replaces it."""
     c, p = coll(b"+OK\r\n")
     c.add(7, VEC, metadata=empty)  # type: ignore[arg-type]
-    assert b"PAYLOAD" not in p.sent()[0]
+    assert p.sent()[0][-2:] == [b"PAYLOAD", b""]
 
 
 @pytest.mark.parametrize(
