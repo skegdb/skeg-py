@@ -6,6 +6,7 @@ and decoder, then targeted cases for reads, mapping and limits.
 from __future__ import annotations
 
 import itertools
+import math
 import socket
 import struct
 from collections.abc import Iterator
@@ -59,7 +60,9 @@ def bulk(b: bytes) -> bytes:
 
 def vset_size(key: int) -> int:
     return len(
-        RespClient._encode([b"SKEG.VSET", b"docs", b"%d" % key, f32(vec(0)), b"PAYLOAD", b""])
+        RespClient._encode(
+            [b"SKEG.VSET", b"docs", b"%d" % key, f32(vec(0)), b"PAYLOAD", b""]
+        )
     )
 
 
@@ -727,6 +730,16 @@ def test_live_batches(resp_server: dict) -> None:  # type: ignore[type-arg]
 def u64_coll(*replies: bytes, payload_max: int | None = None) -> tuple[Collection, Peer]:
     p = Peer(*replies)
     return Collection(p.client.bound(), OPENED_U64, payload_max=payload_max), p  # type: ignore[arg-type]
+
+
+def test_a_batch_with_an_invalid_vector_in_the_middle_goes_on() -> None:
+    c, p = u64_coll(
+        b"+OK\r\n-ERR [INVALID] vector component 0 must be finite, got NaN\r\n+OK\r\n"
+    )
+    b = c.add_many([(1, vec(1)), (2, [math.nan] * 4), (3, vec(3))])
+    assert [type(o).__name__ for o in b.results] == ["Written", "Refused", "Written"]
+    assert [o.id for o in b.results] == [1, 2, 3] and b.stopped is None
+    assert [x[2] for x in p.sent()] == [b"1", b"2", b"3"]
 
 
 def test_add_many_takes_pairs_and_triples_alike() -> None:

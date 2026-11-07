@@ -122,10 +122,22 @@ def _refused_before_write(e: ServerError) -> bool:
     return e.word == "ERR" and e.error_code in _REFUSING_CODES
 
 
+# Codes refused before the write for one command only. SKEG.VSET checks
+# the vector's components and its f32 norm before it stages or commits
+# anything; a fault once the commit has started answers STORAGE.
+_REFUSING_CODES_BY_COMMAND = {"SKEG.VSET": frozenset({"INVALID"})}
+
+
 def _outcome(command: str, e: Exception, i: int | None) -> Outcome:
     if isinstance(e, NotConnected):
         return Refused(f"not sent: {e}", id=i)
-    if isinstance(e, ServerError) and _refused_before_write(e):
+    if isinstance(e, ServerError) and (
+        _refused_before_write(e)
+        or (
+            e.word == "ERR"
+            and e.error_code in _REFUSING_CODES_BY_COMMAND.get(command, ())
+        )
+    ):
         return Refused(e.message, id=i)
     return Unknown(str(e), id=i)
 

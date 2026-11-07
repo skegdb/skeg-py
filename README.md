@@ -267,8 +267,11 @@ KV state on. The pytest-spawned fixture is the safe default.
   `persistence="ephemeral"`. `BinaryClient.vindex_create` defaults to disk
   too; v1 creates disk indexes only, v2 sends the persistence.
 - `vmset` returns one `WriteResult` per item instead of a count.
-- An empty payload is refused before sending: the 0.8 wire reads it as no
-  payload. Pass `None` for none.
+- `vset` without a payload keeps the payload the id already had; an empty
+  payload (`b""`) replaces it, leaving no metadata fields. `vmset` refuses
+  an empty payload before sending, since VMSET reads it as none. A
+  `Collection` write always replaces the metadata: without metadata the
+  vector has none.
 - `MSET` across shards is refused by the server with `CROSSSLOT`, before
   any key is written.
 - A reply that is late, cut off or malformed closes the connection and
