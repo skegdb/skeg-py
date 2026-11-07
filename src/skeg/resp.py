@@ -400,7 +400,12 @@ class RespClient:
         *,
         payload: bytes | None = None,
     ) -> None:
-        """`SKEG.VSET name id vector [PAYLOAD blob]`."""
+        """`SKEG.VSET name id vector [PAYLOAD blob]`.
+
+        `payload` None sends no PAYLOAD, and the server keeps the payload the
+        id already had. `b""` stores an empty payload, replacing the old one:
+        the id then has no metadata fields, and a payload read answers an
+        empty blob, not "none"."""
         _check_id(vec_id)
         parts = [
             b"SKEG.VSET",
@@ -409,7 +414,6 @@ class RespClient:
             _pack_vector(vector),
         ]
         if payload is not None:
-            _check_payload(payload)
             parts += [b"PAYLOAD", payload]
         reply = self._cmd(parts)
         if _as_bytes(reply) != b"OK":
@@ -880,7 +884,7 @@ def _check_id(v: object) -> None:
 def _check_payload(p: bytes) -> None:
     if not p:
         raise ValueError(
-            "empty payload: the 0.8 wire reads it as no payload; pass None for none"
+            "empty payload: VMSET reads it as no payload; pass None for none"
         )
 
 

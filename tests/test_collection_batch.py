@@ -58,7 +58,9 @@ def bulk(b: bytes) -> bytes:
 
 
 def vset_size(key: int) -> int:
-    return len(RespClient._encode([b"SKEG.VSET", b"docs", b"%d" % key, f32(vec(0))]))
+    return len(
+        RespClient._encode([b"SKEG.VSET", b"docs", b"%d" % key, f32(vec(0)), b"PAYLOAD", b""])
+    )
 
 
 class Clock:
@@ -149,7 +151,7 @@ def wire(t: object, keys: object) -> tuple[bytes, list[list[bytes]]]:
             reply = SEARCH[t.kinds[p]]  # type: ignore[attr-defined]
         else:
             key = KEYS[p] if t.mode == "u64" else i  # type: ignore[attr-defined]
-            cmd = [b"SKEG.VSET", b"docs", b"%d" % key, f32(vec(p))]
+            cmd = [b"SKEG.VSET", b"docs", b"%d" % key, f32(vec(p)), b"PAYLOAD", b""]
             reply = REPLY[t.kinds[p]]  # type: ignore[attr-defined]
         want.append(cmd)
         stream += reply if ok else b""
@@ -732,7 +734,7 @@ def test_add_many_takes_pairs_and_triples_alike() -> None:
     b = c.add_many([(1, vec(1)), (2, vec(2), {"lang": "en"}), (3, vec(3), None)])
     assert b.results == [Written(id=1), Written(id=2), Written(id=3)]
     sent = p.sent()
-    assert b"PAYLOAD" not in sent[0] and b"PAYLOAD" not in sent[2]
+    assert sent[0][-2:] == sent[2][-2:] == [b"PAYLOAD", b""]
     assert sent[1][-2:] == [b"PAYLOAD", b"lang=en"]
 
 

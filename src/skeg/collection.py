@@ -236,8 +236,9 @@ class Collection:
 
         `metadata` is what a filtered search selects on (`skeg.metadata`).
         The write replaces the vector and its metadata together: without
-        `metadata` the vector has none. A string key is mapped first (elected
-        and written if new). Key, vector and metadata are checked before
+        `metadata`, or with `{}`, the vector has none, whatever an earlier
+        write gave it: an empty payload is sent, never left out. A string
+        key is mapped first (elected and written if new). Key, vector and metadata are checked before
         anything is sent.
         """
         ext = self._ext(key) if self._strings else None
@@ -258,7 +259,7 @@ class Collection:
             ) as e:
                 return _mapping_outcome(e, t.id)
         try:
-            self._view.vset(self.name, i, raw, payload=payload or None)
+            self._view.vset(self.name, i, raw, payload=payload)
         except (ServerError, ProtocolError, NotConnected) as e:
             return _outcome("SKEG.VSET", e, i)  # type: ignore[arg-type]
         return Written(id=i)  # type: ignore[arg-type]
@@ -364,7 +365,7 @@ class Collection:
         late = self._late(deadline)
         name = self.name.encode()
         top = b"%d" % (ID_MAX if self._strings else 2**64 - 1)
-        cap = _cap(window, max_bytes, [b"SKEG.VSET", name, top, bytes(4 * self.dim)])
+        cap = _cap(window, max_bytes, _vset(name, top, bytes(4 * self.dim), b""))
 
         def prep(item: Any) -> tuple[bool, Any]:
             try:
@@ -749,8 +750,9 @@ def _size(parts: list[bytes]) -> int:
 
 
 def _vset(name: bytes, id_: bytes, raw: bytes, payload: bytes) -> list[bytes]:
-    parts = [b"SKEG.VSET", name, id_, raw]
-    return parts + [b"PAYLOAD", payload] if payload else parts
+    """Always with PAYLOAD: without it the server keeps the old payload; an
+    empty one replaces it and leaves no metadata fields."""
+    return [b"SKEG.VSET", name, id_, raw, b"PAYLOAD", payload]
 
 
 def _announced(caps: object, key: bytes) -> int | None:

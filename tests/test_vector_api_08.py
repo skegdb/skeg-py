@@ -244,13 +244,20 @@ def test_vmset_with_a_reply_of_the_wrong_length_is_a_protocol_error() -> None:
         p.client.vmset("d", [(1, vec(1), None), (2, vec(1), None)])
 
 
-def test_an_empty_payload_is_refused_because_the_wire_reads_it_as_none() -> None:
+def test_an_empty_payload_is_refused_in_vmset_because_it_reads_as_none() -> None:
     p = Peer()
     with pytest.raises(ValueError, match="empty payload"):
         p.client.vmset("d", [(1, vec(1), b"")])
-    with pytest.raises(ValueError, match="empty payload"):
-        p.client.vset("d", 1, vec(1), payload=b"")
     assert p.sent() == []
+
+
+def test_an_empty_vset_payload_is_sent_and_none_sends_no_payload() -> None:
+    p = Peer(b"+OK\r\n+OK\r\n")
+    p.client.vset("d", 1, vec(1), payload=b"")
+    p.client.vset("d", 1, vec(1))
+    first, second = p.sent()
+    assert first[-2:] == [b"PAYLOAD", b""]
+    assert b"PAYLOAD" not in second
 
 
 @pytest.mark.parametrize("bad", [True, -1, 1 << 64, 1.0])
