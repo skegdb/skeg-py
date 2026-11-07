@@ -74,6 +74,10 @@ VSET_REFUSED = [
     b"-ERR [TOO_LARGE] SKEG.VSET payload bytes: at most 1048576, got 2000000\r\n",
     b"-ERR [SYNTAX] wrong number of arguments for 'SKEG.VSET'\r\n",
     b"-NOAUTH Authentication required.\r\n",
+    # VSET only: the server checks a vector's components and norm before it
+    # stages or commits anything; a fault after the commit starts is STORAGE.
+    b"-ERR [INVALID] vector component 0 must be finite, got NaN\r\n",
+    b"-ERR [INVALID] vector squared L2 norm must be finite in f32\r\n",
 ]
 # Anything else may have been applied: no code, a fault code, or a code or
 # word this client does not know. The words of the reason are never read.
@@ -103,9 +107,25 @@ def test_add_any_other_error_is_unknown(reply: bytes) -> None:
 @pytest.mark.parametrize(
     "reply",
     [
+        b"-ERR vector component 0 must be finite, got NaN [INVALID]\r\n",
+        b"-ERR storage error [INVALID] after the commit\r\n",
+        b"-STORAGE [INVALID] not the ERR word\r\n",
+    ],
+)
+def test_invalid_counts_only_as_the_typed_code_of_err(reply: bytes) -> None:
+    """The code is read where the grammar puts it, after ERR; the words
+    of the reason are not."""
+    c, _ = coll(reply)
+    assert isinstance(c.add(1, VEC), Unknown)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
         b"-ERR vector dim mismatch: index has 4, got 3\r\n",  # no code
         b"-ERR [STORAGE] storage error: write failed\r\n",
         b"-ERR [A_FUTURE_CODE] something new\r\n",
+        b"-ERR [INVALID] a refusal code for VSET only\r\n",
     ],
 )
 def test_a_delete_without_a_refusal_code_is_unknown(reply: bytes) -> None:
@@ -291,3 +311,42 @@ def test_a_match_decodes_its_payload_as_metadata() -> None:
     m = Match(key=1, id=1, score=0.5, payload=b"lang=en year=2024")
     assert m.metadata == {"lang": "en", "year": 2024}
     assert Match(key=1, id=1, score=0.5).metadata is None
+
+
+def test_live_a_nan_overwrite_is_refused_and_changes_nothing(
+    resp_server: dict[str, object],
+) -> None:
+    """An overwrite with a NaN component is Refused, and the stored vector
+    and its metadata are those of the write before it; in a batch the
+    items around it are written, each outcome in its place."""
+    from skeg.config import IndexConfig
+    from skeg.errors import ServerError
+    from skeg.filter import eq
+    from skeg.resp import RespClient
+
+    cl = RespClient.connect(str(resp_server["host"]), int(resp_server["port"]))
+    cl.hello(3)
+    name = "refused-nan-overwrite"
+    try:
+        c = Collection.open(cl, name, IndexConfig(dim=4, embedding_space="m"))
+        assert c.add(1, VEC, metadata={"lang": "it"}) == Written(id=1)
+        bad = c.add(1, [math.nan, 0.0, 0.0, 1.0], metadata={"lang": "en"})
+        assert isinstance(bad, Refused) and bad.id == 1, bad
+        assert c.get(1) == f32(VEC)
+        assert {m.id for m in c.search(VEC, k=5, filter=eq("lang", "it"))} == {1}
+        assert c.search(VEC, k=5, filter=eq("lang", "en")) == []
+
+        b = c.add_many(
+            [(2, VEC, {"lang": "it"}), (3, [math.nan] * 4), (4, VEC, {"lang": "it"})]
+        )
+        shapes = [type(o).__name__ for o in b.results]
+        assert shapes == ["Written", "Refused", "Written"]
+        assert [o.id for o in b.results] == [2, 3, 4] and b.stopped is None
+        assert c.get(3) is None
+        assert {m.id for m in c.search(VEC, k=5, filter=eq("lang", "it"))} == {1, 2, 4}
+    finally:
+        try:
+            cl.vindex_drop(name)
+        except ServerError:
+            pass
+        cl.close()
