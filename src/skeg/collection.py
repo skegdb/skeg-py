@@ -60,6 +60,7 @@ from .errors import (
     StaleDescriptor,
     StaleSession,
     Unresolved,
+    Unsupported,
 )
 from .resp import Bound, RespClient, _check_count, _check_id, _hits, _vector
 from .resp import _vsearch_parts
@@ -103,6 +104,25 @@ class Match:
     def metadata(self) -> dict[str, str | int] | None:
         """The payload's fields as the server indexes them; None without a
         payload. Asked with `with_payload=True`."""
+        return None if self.payload is None else decode(self.payload)
+
+
+@dataclass(frozen=True)
+class Row:
+    """One row read whole: vector, payload and version from one
+    observation, in the collection's incarnation. `payload` is None when
+    none is stored, b"" when an empty one is."""
+
+    key: int | str
+    id: int
+    vector: bytes
+    payload: bytes | None
+    version: int
+
+    @property
+    def metadata(self) -> dict[str, str | int] | None:
+        """The payload's fields as the server indexes them; None without a
+        payload, {} for an empty one."""
         return None if self.payload is None else decode(self.payload)
 
 
@@ -163,9 +183,12 @@ class Collection:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         payload_max: int | None = None,
+        row_read: bool = False,
     ) -> None:
         self._view = view
         self._clock = clock
+        # The server announced `vget.withpayload`.
+        self._row_read = row_read
         # The server's announced `payload_max_bytes`; None when not announced.
         self._payload_max = payload_max
         self.descriptor = opened.descriptor
@@ -199,6 +222,7 @@ class Collection:
             polls=polls,
             interval=interval,
             payload_max=_announced(caps, b"payload_max_bytes"),
+            row_read=_has_feature(caps, b"vget.withpayload"),
         )
 
     @property
@@ -291,18 +315,78 @@ class Collection:
             return _outcome("SKEG.VDEL", e, i)
         return Written(existed=n == 1, id=i)
 
-    def get(self, key: int | str) -> bytes | None:
+    def get(
+        self,
+        key: int | str,
+        *,
+        with_payload: bool = False,
+        deadline: float | None = None,
+    ) -> bytes | Row | None:
         """The stored vector as little-endian f32 bytes, None when absent
         (an unmapped string key included: nothing is assigned). A reply
         that is not a vector raises `ProtocolError`; one of another dim
-        raises `StaleDescriptor`: the index no longer matches."""
+        raises `StaleDescriptor`: the index no longer matches.
+
+        `with_payload=True` reads the row whole (`SKEG.VGET ... WITHPAYLOAD`)
+        and returns a `Row`, or None without a live row. It needs a server
+        that announces `vget.withpayload`: otherwise `Unsupported`, and
+        nothing is sent. An answer from another incarnation of the index,
+        an absent row included, raises `StaleDescriptor`. Power loss before
+        a checkpoint can keep a vector whose payload did not survive; it
+        reads back with payload None, as if none had been stored.
+
+        `deadline` (seconds, for the whole call, lookup included): a
+        `BACKPRESSURE [BUSY]` reply is read again after `interval` while
+        the deadline allows; past it the last one is raised. No read goes
+        out at or past the deadline (`NotSent` if none went out). Without
+        a deadline the first BUSY is raised.
+        """
+        if with_payload and not self._row_read:
+            raise Unsupported(
+                f"collection {self.name!r}: the server does not announce "
+                "vget.withpayload"
+            )
+        end = self._end(deadline)
+        late = (lambda: False) if end is None else (lambda: self._clock() >= end)
         if self._strings:
-            i = self._lookup(self._ext(key))
+            ext = self._ext(key)
+            try:
+                i = run(lookup(self._keys, ext), _Timed(self._view, late), **self._run)
+            except _Late:
+                raise NotSent("deadline: the read was not sent") from None
             if i is None:
                 return None
         else:
-            i = key  # type: ignore[assignment]
-        raw = self._view.vget(self.name, i)
+            i = key
+        busy: ServerError | None = None
+        while True:
+            if late():
+                raise busy or NotSent("deadline: the read was not sent")
+            try:
+                if with_payload:
+                    got = self._view.vget_row(self.name, i)
+                else:
+                    got = self._view.vget(self.name, i)
+                break
+            except ServerError as e:
+                if end is None or (e.word, e.error_code) != ("BACKPRESSURE", "BUSY"):
+                    raise
+                busy = e
+            pause = min(self._run["interval"], max(0.0, end - self._clock()))  # type: ignore[type-var, operator]
+            self._run["sleep"](pause)  # type: ignore[operator]
+        if not with_payload:
+            return self._of_dim(i, got)  # type: ignore[arg-type]
+        vector, payload, version, inc = got
+        if inc != self.descriptor.incarnation:
+            raise StaleDescriptor(
+                f"collection {self.name!r}: id {i} read in incarnation {inc}, "
+                f"the descriptor says {self.descriptor.incarnation}"
+            )
+        if vector is None:
+            return None
+        return Row(key, i, self._of_dim(i, vector), payload, version)  # type: ignore[arg-type]
+
+    def _of_dim(self, i: int, raw: bytes | None) -> bytes | None:
         if raw is not None and len(raw) != 4 * self.dim:
             raise StaleDescriptor(
                 f"collection {self.name!r}: id {i} has dim {len(raw) // 4}, "
@@ -548,14 +632,19 @@ class Collection:
         )  # fmt: skip
 
     def _late(self, deadline: float | None) -> Callable[[], bool]:
-        if deadline is None:
+        end = self._end(deadline)
+        if end is None:
             return lambda: False
+        return lambda: self._clock() >= end
+
+    def _end(self, deadline: float | None) -> float | None:
+        if deadline is None:
+            return None
         if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
             raise TypeError(f"deadline must be seconds, not {type(deadline).__name__}")
         if not deadline > 0:
             raise ValueError(f"deadline must be positive, got {deadline}")
-        end = self._clock() + deadline
-        return lambda: self._clock() >= end
+        return self._clock() + deadline
 
     def _drive(
         self,
@@ -765,6 +854,12 @@ def _vset(name: bytes, id_: bytes, raw: bytes, payload: bytes) -> list[bytes]:
     """Always with PAYLOAD: without it the server keeps the old payload; an
     empty one replaces it and leaves no metadata fields."""
     return [b"SKEG.VSET", name, id_, raw, b"PAYLOAD", payload]
+
+
+def _has_feature(caps: object, name: bytes) -> bool:
+    """`name` is in the announced `features`; anything else is no support."""
+    features = caps.get(b"features") if isinstance(caps, dict) else None
+    return isinstance(features, list) and name in features
 
 
 def _announced(caps: object, key: bytes) -> int | None:

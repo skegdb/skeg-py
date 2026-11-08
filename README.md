@@ -272,6 +272,13 @@ KV state on. The pytest-spawned fixture is the safe default.
   an empty payload before sending, since VMSET reads it as none. A
   `Collection` write always replaces the metadata: without metadata the
   vector has none.
+- `Collection.get(key, with_payload=True)` reads a row whole (`SKEG.VGET
+  name id WITHPAYLOAD`): a `Row` with vector, payload, version and
+  metadata from one observation, or None. It needs a server that
+  announces `vget.withpayload` (`Unsupported` otherwise, nothing sent);
+  an answer from another incarnation of the index raises
+  `StaleDescriptor`. With a `deadline`, a `BACKPRESSURE [BUSY]` reply is
+  read again until the deadline. `RespClient.vget_row` is the wire form.
 - `MSET` across shards is refused by the server with `CROSSSLOT`, before
   any key is written.
 - A reply that is late, cut off or malformed closes the connection and

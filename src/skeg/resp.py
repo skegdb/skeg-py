@@ -427,6 +427,21 @@ class RespClient:
             self._cmd([b"SKEG.VGET", name.encode(), str(vec_id).encode()]), dim
         )
 
+    def vget_row(
+        self, name: str, vec_id: int
+    ) -> tuple[bytes | None, bytes | None, int | None, str | None]:
+        """`SKEG.VGET name id WITHPAYLOAD`: (vector, payload, version,
+        incarnation) from one observation. Without a live row the first
+        three are None; the payload is None when none is stored and b""
+        when an empty one is. Send it only to a server that announces the
+        feature `vget.withpayload`."""
+        _check_id(vec_id)
+        return _row(
+            self._cmd(
+                [b"SKEG.VGET", name.encode(), str(vec_id).encode(), b"WITHPAYLOAD"]
+            )
+        )
+
     def vmset(
         self,
         name: str,
@@ -789,6 +804,35 @@ def _vector(reply: object, dim: int | None) -> bytes | None:
             f"VGET returned {len(data) // 4} floats, index has dim {dim}"
         )
     return data
+
+
+_INCARNATION = re.compile(rb"[0-9a-f]{32}")
+
+
+def _row(
+    reply: object,
+) -> tuple[bytes | None, bytes | None, int | None, str | None]:
+    """A VGET WITHPAYLOAD reply, checked field by field: a bulk or Null
+    each, a vector with its version or neither, no payload without a row,
+    the version a decimal u64, the incarnation 32 lowercase hex digits."""
+    if not isinstance(reply, list) or len(reply) != 4:
+        raise ProtocolError(f"VGET WITHPAYLOAD reply not an array of 4: {reply!r}")
+    for x in reply:
+        if x is not None and not isinstance(x, (bytes, bytearray)):
+            raise ProtocolError(f"VGET WITHPAYLOAD field not a bulk: {x!r}")
+    vector = _vector(reply[0], None)
+    payload = None if reply[1] is None else bytes(reply[1])
+    v, inc = reply[2], reply[3]
+    if (vector is None) != (v is None) or (vector is None and payload is not None):
+        raise ProtocolError(f"VGET WITHPAYLOAD fields do not make one row: {reply!r}")
+    version = None
+    if v is not None:
+        if not _U64_TEXT.fullmatch(v) or int(v) >= 1 << 64:
+            raise ProtocolError(f"VGET WITHPAYLOAD version not a u64: {v!r}")
+        version = int(v)
+    if inc is not None and not _INCARNATION.fullmatch(inc):
+        raise ProtocolError(f"VGET WITHPAYLOAD incarnation not 32 hex digits: {inc!r}")
+    return vector, payload, version, None if inc is None else bytes(inc).decode()
 
 
 def _vsearch_parts(
