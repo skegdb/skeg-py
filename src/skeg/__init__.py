@@ -50,8 +50,9 @@ from .errors import (
     StaleSession,
     UnmanagedIndex,
     Unresolved,
+    Unsupported,
 )
-from .collection import Batch, Collection, Match, Refused, Unknown, Written
+from .collection import Batch, Collection, Match, Refused, Row, Unknown, Written
 from .index import Index
 from .resp import RespClient
 
@@ -211,6 +212,7 @@ __all__ = [
     "Refused",
     "ProtocolError",
     "RespClient",
+    "Row",
     "ServerError",
     "SkegError",
     "StaleDescriptor",
@@ -218,6 +220,7 @@ __all__ = [
     "Unknown",
     "UnmanagedIndex",
     "Unresolved",
+    "Unsupported",
     "Written",
     "VectorBackend",
     "VectorKind",
