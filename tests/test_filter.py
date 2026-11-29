@@ -58,7 +58,9 @@ def test_combining_with_a_string_is_refused() -> None:
 
 def test_search_sends_a_typed_filter_as_its_text() -> None:
     p = Peer(b"*0\r\n")
-    p.client.vsearch("docs", [1.0, 0.0], k=3, filter=eq("lang", "en") & ge("year", 2020))
+    p.client.vsearch(
+        "docs", [1.0, 0.0], k=3, filter=eq("lang", "en") & ge("year", 2020)
+    )
     sent = p.sent()[0]
     assert sent[sent.index(b"FILTER") + 1] == b"(lang = en) AND (year >= 2020)"
 

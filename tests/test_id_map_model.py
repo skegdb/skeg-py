@@ -75,7 +75,9 @@ def replay(
         elif isinstance(op, Incr):
             reply = int(data.get(op.key, b"0")) + 1
             if reply > ID_MAX:  # the server's i64 INCR: refused, not applied
-                exc = ServerError("ERR [INTEGER_OVERFLOW] increment or decrement would overflow")
+                exc = ServerError(
+                    "ERR [INTEGER_OVERFLOW] increment or decrement would overflow"
+                )
             else:
                 data[op.key] = str(reply).encode()
         else:

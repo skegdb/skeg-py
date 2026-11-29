@@ -467,7 +467,9 @@ class Collection:
             try:
                 key, vector, *more = item
                 if len(more) > 1:
-                    raise ValueError(f"an item is (key, vector[, metadata]), got {len(item)} fields")
+                    raise ValueError(
+                        f"an item is (key, vector[, metadata]), got {len(item)} fields"
+                    )
                 ext = self._ext(key) if self._strings else None
                 if ext is None:
                     _check_id(key)

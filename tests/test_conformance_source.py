@@ -17,7 +17,9 @@ def test_the_vendored_files_are_the_recorded_ones() -> None:
     assert len(src.PROVENANCE["server_commit"]) == 40
 
 
-def test_a_differing_copy_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_differing_copy_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     for name in src.PROVENANCE["files"]:
         shutil.copy(src.HERE / name, tmp_path / name)
     monkeypatch.setenv("SKEG_CONFORMANCE_DIR", str(tmp_path))

@@ -40,6 +40,7 @@ from ._collection_keys import ID_MAX, Keys, decode_forward, decode_reverse
 from ._collection_keys import encode_forward, encode_reverse
 from .errors import IdSpaceExhausted, MappingCorrupt, MappingIncomplete, ServerError
 
+
 class Store(Protocol):
     def get(self, key: bytes) -> bytes | None: ...
     def set(self, key: bytes, value: bytes) -> None: ...

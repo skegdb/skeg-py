@@ -105,7 +105,9 @@ def test_a_lone_surrogate_is_refused() -> None:
         encode({"f": "\ud800"})
 
 
-@pytest.mark.parametrize("ok", ["android", "index", "nothing", "x-y", "a.b", "_", "-", "+"])
+@pytest.mark.parametrize(
+    "ok", ["android", "index", "nothing", "x-y", "a.b", "_", "-", "+"]
+)
 def test_reserved_words_only_as_whole_tokens(ok: str) -> None:
     assert encode({"f": ok}) == f"f={ok}".encode()
 
@@ -113,7 +115,9 @@ def test_reserved_words_only_as_whole_tokens(ok: str) -> None:
 # ── strings the server would read as integers ────────────────────────
 
 
-@pytest.mark.parametrize("s", ["0", "7", "-7", "+7", "007", "-0", str(I64_MAX), str(I64_MIN)])
+@pytest.mark.parametrize(
+    "s", ["0", "7", "-7", "+7", "007", "-0", str(I64_MAX), str(I64_MIN)]
+)
 def test_a_string_the_server_reads_as_i64_is_ambiguous(s: str) -> None:
     with pytest.raises(ValueError, match="pass an int"):
         encode({"f": s})
@@ -121,7 +125,17 @@ def test_a_string_the_server_reads_as_i64_is_ambiguous(s: str) -> None:
 
 @pytest.mark.parametrize(
     "s",
-    [str(I64_MAX + 1), str(I64_MIN - 1), "1_000", "1e3", "0x10", "1.0", "١", "--1", "+-1"],
+    [
+        str(I64_MAX + 1),
+        str(I64_MIN - 1),
+        "1_000",
+        "1e3",
+        "0x10",
+        "1.0",
+        "١",
+        "--1",
+        "+-1",
+    ],
 )
 def test_strings_the_server_keeps_as_keywords_are_keywords(s: str) -> None:
     assert decode(encode({"f": s})) == {"f": s}
@@ -154,7 +168,9 @@ token = st.text(
 )
 
 
-@given(st.dictionaries(token, st.one_of(token, st.integers(I64_MIN, I64_MAX)), max_size=6))
+@given(
+    st.dictionaries(token, st.one_of(token, st.integers(I64_MIN, I64_MAX)), max_size=6)
+)
 def test_whatever_encodes_decodes_to_itself(m: dict[str, str | int]) -> None:
     try:
         blob = encode(m)

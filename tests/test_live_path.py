@@ -74,7 +74,9 @@ def _durable_path(srv) -> None:
         assert ids(docs.search(vec(5), k=10, filter=ge("year", 2023))) == {5, 6}
 
         # Update: 3 changes vector and metadata; delete 4.
-        assert docs.add(3, vec(7), metadata={"lang": "it", "year": 2030}) == Written(id=3)
+        assert docs.add(3, vec(7), metadata={"lang": "it", "year": 2030}) == Written(
+            id=3
+        )
         assert docs.delete(4) == Written(existed=True, id=4)
         assert ids(docs.search(vec(2), k=10, filter=eq("lang", "it"))) == {2, 3, 6}
 
@@ -85,7 +87,9 @@ def _durable_path(srv) -> None:
         # Read before any open: an open that found nothing would create it.
         assert c.vindex_info("docs").incarnation == before[0]
         docs = Collection.open(c, "docs", CONFIG)
-        assert (docs.descriptor.incarnation, docs.digest) == before, "adopted, not created"
+        assert (docs.descriptor.incarnation, docs.digest) == before, (
+            "adopted, not created"
+        )
 
         assert docs.get(3) == f32(vec(7))
         assert docs.get(4) is None

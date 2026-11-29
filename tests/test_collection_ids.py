@@ -49,7 +49,9 @@ class Store:
         def apply() -> int:
             n = int(self.data.get(key, b"0")) + 1
             if n > ID_MAX:  # the server's INCR is i64, and refuses
-                raise ServerError("ERR [INTEGER_OVERFLOW] increment or decrement would overflow")
+                raise ServerError(
+                    "ERR [INTEGER_OVERFLOW] increment or decrement would overflow"
+                )
             self.data[key] = str(n).encode()
             return n
 
