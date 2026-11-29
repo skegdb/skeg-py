@@ -136,6 +136,9 @@ def test_with_two_configs_the_loser_is_a_mismatch_or_waits_out() -> None:
 # ── reproduced limits (not properties) ───────────────────────────────
 
 
+# Every trace of the limits is enumerated; "late effect" takes over the
+# global 30 s on a slow runner.
+@pytest.mark.timeout(180)
 @pytest.mark.parametrize("name", LIMITS)
 def test_limits_replay_too(name: str) -> None:
     cfgs, faults, drops, late = LIMITS[name]

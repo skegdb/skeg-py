@@ -342,4 +342,20 @@ def _reap(proc: subprocess.Popen) -> str:
             proc.wait(timeout=5.0)
         except subprocess.TimeoutExpired:
             raise ServerError(f"server pid {proc.pid} survived SIGKILL") from None
+    _wait_group_gone(proc.pid, 5.0)
     return how
+
+
+def _wait_group_gone(pgid: int, wait: float) -> None:
+    """A SIGKILL is delivered asynchronously, and a member whose leader died
+    is reaped by init, not by us: the group can outlive the leader's reap by
+    a moment. Wait until no member is left."""
+    until = time.monotonic() + wait
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        if time.monotonic() > until:
+            raise ServerError(f"process group {pgid} survived SIGKILL")
+        time.sleep(0.02)
