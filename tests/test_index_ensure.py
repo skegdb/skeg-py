@@ -301,6 +301,8 @@ def test_live_concurrent_ensure(connect) -> None:  # type: ignore[no-untyped-def
             t.join()
 
     race("py03_race_same", [8] * 6)
+    errors = [o for o in out if isinstance(o, Exception)]
+    assert not errors, [f"{type(e).__name__}: {e}" for e in errors]
     assert len({o.incarnation for o in out}) == 1, out  # type: ignore[union-attr]
 
     race("py03_race_diff", [8, 16] * 3)
