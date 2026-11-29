@@ -25,7 +25,9 @@ def peer(monkeypatch: pytest.MonkeyPatch):
 
     def make(*replies: bytes) -> Peer:
         p = Peer(*replies)
-        monkeypatch.setattr(RespClient, "connect", classmethod(lambda cls, *a, **kw: p.client))
+        monkeypatch.setattr(
+            RespClient, "connect", classmethod(lambda cls, *a, **kw: p.client)
+        )
         return p
 
     return make

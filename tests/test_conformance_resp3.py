@@ -261,9 +261,13 @@ def check_error(e: ServerError, want: dict) -> None:
     if "error_word" in want:
         assert e.word == want["error_word"], f"word {e.word!r} in {e.message!r}"
     if "error_code_tag" in want:
-        assert e.error_code == want["error_code_tag"], f"code {e.error_code!r} in {e.message!r}"
+        assert e.error_code == want["error_code_tag"], (
+            f"code {e.error_code!r} in {e.message!r}"
+        )
     if "error_contains" in want:
-        assert want["error_contains"] in e.message, f"{e.message!r} lacks {want['error_contains']!r}"
+        assert want["error_contains"] in e.message, (
+            f"{e.message!r} lacks {want['error_contains']!r}"
+        )
 
 
 def check(got: object, want: dict) -> None:

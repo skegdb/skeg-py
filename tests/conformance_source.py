@@ -32,4 +32,8 @@ def case_file(name: str) -> Path:
 
 
 def load(name: str) -> list[dict]:
-    return [json.loads(line) for line in case_file(name).read_text().splitlines() if line.strip()]
+    return [
+        json.loads(line)
+        for line in case_file(name).read_text().splitlines()
+        if line.strip()
+    ]

@@ -49,7 +49,9 @@ class FakeServer:
         def apply() -> int:
             n = int(self.data.get(key, b"0")) + 1
             if n > ID_MAX:
-                raise ServerError("ERR [INTEGER_OVERFLOW] increment or decrement would overflow")
+                raise ServerError(
+                    "ERR [INTEGER_OVERFLOW] increment or decrement would overflow"
+                )
             self.data[key] = str(n).encode()
             return n
 
@@ -122,7 +124,9 @@ class DataServer(FakeServer):
             raise ServerError(text)
         return super()._write(op, arg, apply)
 
-    def vset(self, name: str, i: int, raw: bytes, *, payload: bytes | None = None) -> None:
+    def vset(
+        self, name: str, i: int, raw: bytes, *, payload: bytes | None = None
+    ) -> None:
         def apply() -> None:
             self.vectors[i] = raw
             self.payloads[i] = payload

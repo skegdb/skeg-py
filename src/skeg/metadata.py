@@ -27,10 +27,7 @@ Metadata = Mapping[str, "str | int"]
 # Rust's `char::is_whitespace` (Unicode White_Space), which the server splits
 # payloads and filters on. A token refuses every `str.isspace` character, a
 # superset (it adds U+001C to U+001F); decoding splits on this set only.
-_WHITE_SPACE = frozenset(
-    "\t\n\x0b\x0c\r \x85\xa0        "
-    "        　"
-)
+_WHITE_SPACE = frozenset("\t\n\x0b\x0c\r \x85\xa0                　")
 _DELIMITERS = frozenset("(),=<>")
 RESERVED = frozenset({"AND", "OR", "NOT", "IN", "BETWEEN", "EXISTS"})
 # What Rust's `str::parse::<i64>` accepts, given the range: ASCII digits, one
@@ -58,7 +55,9 @@ def check_token(what: str, s: str) -> None:
         raise ValueError(f"{what}: empty")
     for c in s:
         if c.isspace() or c in _DELIMITERS:
-            raise ValueError(f"{what} {s!r}: {c!r} cannot be carried; skeg has no escaping")
+            raise ValueError(
+                f"{what} {s!r}: {c!r} cannot be carried; skeg has no escaping"
+            )
     if s.upper() in RESERVED:
         raise ValueError(f"{what} {s!r}: a reserved word of the filter grammar")
     try:

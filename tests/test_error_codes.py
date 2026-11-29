@@ -25,7 +25,9 @@ from skeg.errors import ServerError
         ("ERR", "ERR", None, False),
     ],
 )
-def test_word_code_and_retry(line: str, word: str, code: str | None, retryable: bool) -> None:
+def test_word_code_and_retry(
+    line: str, word: str, code: str | None, retryable: bool
+) -> None:
     e = ServerError(line)
     assert (e.word, e.error_code, e.retryable) == (word, code, retryable)
     assert e.message == line, "the raw line is kept"

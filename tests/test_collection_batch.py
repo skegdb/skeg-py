@@ -145,7 +145,10 @@ def wire(t: object, keys: object) -> tuple[bytes, list[list[bytes]]]:
             elif step == "rev":
                 cmd, reply = [b"SET", keys.reverse(i), encode_reverse(ext)], b"+OK\r\n"
             else:
-                cmd, reply = [b"SET", keys.forward(ext), encode_forward(i, ext)], b"+OK\r\n"
+                cmd, reply = (
+                    [b"SET", keys.forward(ext), encode_forward(i, ext)],
+                    b"+OK\r\n",
+                )
         elif kind == "res":
             hit = HIT_EXTS[e[2]].encode()
             cmd, reply = [b"GET", keys.reverse(2 - e[2])], bulk(encode_reverse(hit))
@@ -549,7 +552,9 @@ def test_an_answered_window_cut_in_resolution_is_unresolved_not_unsent() -> None
     b = c.search_many([vec(0)] * 3, k=HITS, window=3)
     assert search_shape(b.results[0]) == "matches"
     assert isinstance(b.results[1], OutcomeUnknown)
-    assert isinstance(b.results[2], Unresolved) and not isinstance(b.results[2], NotSent)
+    assert isinstance(b.results[2], Unresolved) and not isinstance(
+        b.results[2], NotSent
+    )
     assert b.stopped_at == 1 and b.stopped.startswith("reply lost")  # type: ignore[union-attr]
     assert [x[0] for x in p.sent()] == [b"SKEG.VSEARCH"] * 3 + [b"GET"] * 3
 
@@ -675,7 +680,9 @@ def test_string_items_are_sized_for_the_largest_id_before_any_mapping() -> None:
 
 
 def test_a_query_over_max_bytes_is_that_querys_error() -> None:
-    size = len(RespClient._encode(_vsearch_parts("docs", f32(vec(0)), 1, 0, False, None)))
+    size = len(
+        RespClient._encode(_vsearch_parts("docs", f32(vec(0)), 1, 0, False, None))
+    )
     c = Collection(Peer().client.bound(), OPENED_U64)  # type: ignore[arg-type]
     b = c.search_many([vec(0)], k=1, max_bytes=size - 1)
     assert isinstance(b.results[0], ValueError) and b.stopped is None
@@ -727,7 +734,9 @@ def test_live_batches(resp_server: dict) -> None:  # type: ignore[type-arg]
 # ── metadata in add_many ─────────────────────────────────────────────
 
 
-def u64_coll(*replies: bytes, payload_max: int | None = None) -> tuple[Collection, Peer]:
+def u64_coll(
+    *replies: bytes, payload_max: int | None = None
+) -> tuple[Collection, Peer]:
     p = Peer(*replies)
     return Collection(p.client.bound(), OPENED_U64, payload_max=payload_max), p  # type: ignore[arg-type]
 
@@ -751,7 +760,9 @@ def test_add_many_takes_pairs_and_triples_alike() -> None:
     assert sent[1][-2:] == [b"PAYLOAD", b"lang=en"]
 
 
-@pytest.mark.parametrize("bad", [(1, vec(1), {"f": "a b"}), (1, vec(1), {"f": 1.5}), (1, vec(1), {}, "x")])
+@pytest.mark.parametrize(
+    "bad", [(1, vec(1), {"f": "a b"}), (1, vec(1), {"f": 1.5}), (1, vec(1), {}, "x")]
+)
 def test_an_item_with_bad_metadata_is_refused_alone(bad: tuple) -> None:
     c, p = u64_coll(b"+OK\r\n")
     b = c.add_many([bad, (2, vec(2))])
@@ -766,7 +777,9 @@ def test_the_announced_payload_limit_is_checked_before_sending() -> None:
         c.add(1, vec(1), metadata={"lang": "english"})  # 12 bytes
     assert p.sent() == []
     b = c.add_many([(1, vec(1), {"lang": "english"}), (2, vec(2), {"l": "en"})])
-    assert isinstance(b.results[0], Refused) and "payload_max_bytes" in b.results[0].reason
+    assert (
+        isinstance(b.results[0], Refused) and "payload_max_bytes" in b.results[0].reason
+    )
     assert b.results[1] == Written(id=2)
 
 

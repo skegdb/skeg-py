@@ -11,9 +11,7 @@ from skeg.errors import ConfigMismatch, ServerError, SkegError
 from skeg.resp import RespClient
 from test_vector_api_08 import INFO3, Peer
 
-NOT_FOUND = (
-    b"-ERR [NOT_FOUND] vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"
-)
+NOT_FOUND = b"-ERR [NOT_FOUND] vindex 'docs' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"
 CAPS = b"%1\r\n+kinds\r\n*2\r\n+tq2\r\n+int8\r\n"
 OK = b"+OK\r\n"
 # INFO3 is dim 4, tq2, disk, durable, l 64.
@@ -127,7 +125,11 @@ def test_l_left_to_the_server_is_not_compared() -> None:
 def test_a_reported_metric_other_than_cosine_is_a_mismatch() -> None:
     with pytest.raises(ConfigMismatch) as e:
         ensure(info_with(b"metric", b"+dot\r\n"), SAME)
-    assert (e.value.field, e.value.expected, e.value.found) == ("metric", "cosine", "dot")
+    assert (e.value.field, e.value.expected, e.value.found) == (
+        "metric",
+        "cosine",
+        "dot",
+    )
     ensure(info_with(b"metric", b"+cosine\r\n"), SAME)
 
 

@@ -21,13 +21,17 @@ HERE = Path(__file__).resolve().parent.parent / "tests" / "conformance"
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--server-repo", required=True)
     ap.add_argument("--commit", required=True)
     a = ap.parse_args()
 
     def git(*x: str) -> bytes:
-        return subprocess.run(["git", "-C", a.server_repo, *x], capture_output=True, check=True).stdout
+        return subprocess.run(
+            ["git", "-C", a.server_repo, *x], capture_output=True, check=True
+        ).stdout
 
     commit = git("rev-parse", "--verify", f"{a.commit}^{{commit}}").decode().strip()
     files = {}
@@ -35,7 +39,9 @@ def main() -> None:
         body = git("show", f"{commit}:conformance/{name}")
         (HERE / name).write_bytes(body)
         files[name] = hashlib.sha256(body).hexdigest()
-    (HERE / "PROVENANCE.json").write_text(json.dumps({"server_commit": commit, "files": files}, indent=1) + "\n")
+    (HERE / "PROVENANCE.json").write_text(
+        json.dumps({"server_commit": commit, "files": files}, indent=1) + "\n"
+    )
     print(commit, files)
 
 
