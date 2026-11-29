@@ -18,8 +18,8 @@ jobs:
     name: ruff (pinned)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -36,12 +36,12 @@ jobs:
     name: Integration (skeg server)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable 2026-11-15
         with:
           toolchain: "1.88.0"
       - name: build skeg server binaries
@@ -59,6 +59,15 @@ jobs:
             "$(git rev-parse HEAD)" "$bin" "$(sha256sum "$bin" | cut -d' ' -f1)" > /tmp/skeg-manifest.json
           echo "SKEG_SERVER_MANIFEST=/tmp/skeg-manifest.json" >> "$GITHUB_ENV"
           echo "SKEG_REQUIRE_SERVER=1" >> "$GITHUB_ENV"
+      - name: install skeg-cli, which writes the auth store of the live tests
+        run: |
+          set -euo pipefail
+          cargo install skeg-cli --version 0.2.0 --locked --root /tmp/skeg-cli
+          bin=/tmp/skeg-cli/bin/skeg-cli
+          commit=$(git ls-remote https://github.com/skegdb/skeg-cli 'refs/tags/v0.2.0^{}' | cut -f1)
+          printf '{"schema": 1, "source_commit": "%s", "binary_path": "%s", "binary_sha256": "%s", "source_dirty": false}\n' \
+            "$commit" "$bin" "$(sha256sum "$bin" | cut -d' ' -f1)" > /tmp/skeg-cli-manifest.json
+          echo "SKEG_CLI_MANIFEST=/tmp/skeg-cli-manifest.json" >> "$GITHUB_ENV"
       - name: install deps
         run: |
           python -m pip install --upgrade pip
